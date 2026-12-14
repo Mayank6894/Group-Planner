@@ -5,6 +5,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -62,6 +63,7 @@ const adminApp = isValidProject
     ? getApp()
     : initializeApp({ projectId: firebaseConfig.projectId })
   : null;
+const adminDb = adminApp ? getFirestore(adminApp) : null;
 
 interface AuthenticatedRequest extends Request {
   authUid?: string;
@@ -243,88 +245,87 @@ async function startServer() {
     res.json({ ok: true, service: 'group-planner-server', ts: Date.now() });
   });
 
-  // OTP Send
-  app.post('/api/otp/send', express.json({ limit: '16kb' }), requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
+  // Phone OTP is delivered by Twilio. Codes are hashed and persisted in Firestore.
+  app.post('/api/otp/send', express.json({ limit: '16kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     const uid = req.authUid!;
     const rawMobile = typeof req.body?.mobileNumber === 'string' ? req.body.mobileNumber.trim() : '';
-    const normalizedMobile = rawMobile.replace(/[\s\-()]/g, '');
-
-    if (!/^\+?[0-9]{6,18}$/.test(normalizedMobile)) {
-      res.status(400).json({ error: 'Please enter a valid mobile number (6 to 18 digits).' });
-      return;
+    const mobile = rawMobile.replace(/[\s\-()]/g, '');
+    if (!/^\+?[0-9]{6,18}$/.test(mobile)) {
+      res.status(400).json({ error: 'Please enter a valid mobile number (6 to 18 digits).' }); return;
     }
-
-    const now = Date.now();
-    const existing = otpStore.get(uid);
-    if (existing && now - existing.lastSentAt < 600000 && existing.sentCount >= 8) {
-      res.status(429).json({ error: 'Too many OTP requests. Please wait a few minutes and try again.' });
-      return;
+    const sid = process.env.TWILIO_ACCOUNT_SID || '';
+    const secret = process.env.TWILIO_AUTH_TOKEN || '';
+    const from = process.env.TWILIO_FROM_NUMBER || '';
+    if (!adminDb || !sid || !secret || !from) {
+      res.status(503).json({ error: 'SMS verification is not configured. Please contact the app administrator.' }); return;
     }
-
-    const code = String(crypto.randomInt(100000, 1000000));
-    const codeHash = hashOtp(uid, normalizedMobile, code);
-
-    otpStore.set(uid, {
-      codeHash,
-      mobileNumber: normalizedMobile,
-      expiresAt: now + 5 * 60 * 1000,
-      attempts: 0,
-      lastSentAt: now,
-      sentCount: existing && now - existing.lastSentAt < 600000 ? existing.sentCount + 1 : 1,
-    });
-
-    res.json({
-      ok: true,
-      expiresInSeconds: 300,
-      mobileNumber: normalizedMobile,
-      previewOtp: code,
-    });
+    try {
+      const ref = adminDb.collection('otpChallenges').doc(uid);
+      const previous = await ref.get();
+      const old = previous.data();
+      const now = Date.now();
+      if (old && now - Number(old.lastSentAt || 0) < 30000) {
+        res.status(429).json({ error: 'Please wait 30 seconds before requesting another code.' }); return;
+      }
+      if (old && now - Number(old.lastSentAt || 0) < 600000 && Number(old.sentCount || 0) >= 5) {
+        res.status(429).json({ error: 'Too many OTP requests. Please wait 10 minutes.' }); return;
+      }
+      const code = String(crypto.randomInt(100000, 1000000));
+      const form = new URLSearchParams({ To: mobile, From: from, Body: `Your Group Planner verification code is ${code}. It expires in 5 minutes. Do not share it.` });
+      const sms = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`, {
+        method: 'POST',
+        headers: { Authorization: `Basic ${Buffer.from(`${sid}:${secret}`).toString('base64')}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form,
+      });
+      if (!sms.ok) {
+        console.error('Twilio OTP send failed:', (await sms.text()).slice(0, 400));
+        res.status(502).json({ error: 'SMS provider could not send the code. Please try again.' }); return;
+      }
+      await ref.set({
+        mobileNumber: mobile,
+        codeHash: hashOtp(uid, mobile, code),
+        expiresAt: now + 300000,
+        attempts: 0,
+        lastSentAt: now,
+        sentCount: old && now - Number(old.lastSentAt || 0) < 600000 ? Number(old.sentCount || 0) + 1 : 1,
+      });
+      res.json({ ok: true, expiresInSeconds: 300, mobileNumber: mobile });
+    } catch (error) {
+      console.error('OTP send error:', error);
+      res.status(503).json({ error: 'Unable to send OTP right now.' });
+    }
   });
 
-  // OTP Verify
-  app.post('/api/otp/verify', express.json({ limit: '16kb' }), requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/otp/verify', express.json({ limit: '16kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     const uid = req.authUid!;
-    const rawMobile = typeof req.body?.mobileNumber === 'string' ? req.body.mobileNumber.trim() : '';
-    const normalizedMobile = rawMobile.replace(/[\s\-()]/g, '');
+    const mobile = (typeof req.body?.mobileNumber === 'string' ? req.body.mobileNumber.trim() : '').replace(/[\s\-()]/g, '');
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
-
-    if (!/^[0-9]{6}$/.test(code)) {
-      res.status(400).json({ error: 'Enter the 6-digit OTP code.' });
-      return;
+    if (!/^[0-9]{6}$/.test(code)) { res.status(400).json({ error: 'Enter the 6-digit OTP code.' }); return; }
+    if (!adminDb || !adminApp) { res.status(503).json({ error: 'Phone verification service is unavailable.' }); return; }
+    try {
+      const ref = adminDb.collection('otpChallenges').doc(uid);
+      const snap = await ref.get();
+      if (!snap.exists) { res.status(400).json({ error: 'No active OTP found. Request a new code.' }); return; }
+      const record = snap.data()!;
+      if (Date.now() > Number(record.expiresAt || 0)) { await ref.delete(); res.status(400).json({ error: 'OTP expired. Request a new code.' }); return; }
+      if (record.mobileNumber !== mobile) { res.status(400).json({ error: 'Mobile number does not match the requested code.' }); return; }
+      const attempts = Number(record.attempts || 0);
+      if (attempts >= 5) { await ref.delete(); res.status(429).json({ error: 'Too many failed attempts. Request a new OTP.' }); return; }
+      const candidate = Buffer.from(hashOtp(uid, mobile, code), 'hex');
+      const expected = Buffer.from(String(record.codeHash || ''), 'hex');
+      if (candidate.length !== expected.length || !crypto.timingSafeEqual(candidate, expected)) {
+        await ref.update({ attempts: attempts + 1 });
+        res.status(400).json({ error: 'Incorrect OTP code. Please try again.' }); return;
+      }
+      const auth = getAuth(adminApp);
+      const user = await auth.getUser(uid);
+      await auth.setCustomUserClaims(uid, { ...(user.customClaims || {}), phone_verified: true });
+      await ref.delete();
+      res.json({ verified: true, verifiedAt: new Date().toISOString(), refreshToken: true });
+    } catch (error) {
+      console.error('OTP verify error:', error);
+      res.status(503).json({ error: 'Unable to verify OTP right now.' });
     }
-
-    const record = otpStore.get(uid);
-    if (!record) {
-      res.status(400).json({ error: 'No active OTP found. Request a new code first.' });
-      return;
-    }
-    if (Date.now() > record.expiresAt) {
-      otpStore.delete(uid);
-      res.status(400).json({ error: 'OTP expired. Please request a fresh code.' });
-      return;
-    }
-    if (record.mobileNumber !== normalizedMobile) {
-      res.status(400).json({ error: 'Mobile number does not match the code requested.' });
-      return;
-    }
-    if (record.attempts >= 5) {
-      otpStore.delete(uid);
-      res.status(429).json({ error: 'Too many failed attempts. Please request a new OTP.' });
-      return;
-    }
-
-    record.attempts += 1;
-    const candidateHash = hashOtp(uid, normalizedMobile, code);
-    const a = Buffer.from(candidateHash, 'hex');
-    const b = Buffer.from(record.codeHash, 'hex');
-
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-      res.status(400).json({ error: 'Incorrect OTP code. Please check and try again.' });
-      return;
-    }
-
-    otpStore.delete(uid);
-    res.json({ verified: true, verifiedAt: new Date().toISOString() });
   });
 
   // Real-time push notification relay over WebSockets
