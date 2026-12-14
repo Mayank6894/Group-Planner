@@ -1,5 +1,5 @@
 {
-  "name": "KinBell",
+  "name": "Group Planner - Shared To Do Reminders",
   "description": "Calm group reminder and shared family calendar app with OTP onboarding, recurring daily timers, task assignments, expense splitting, and media attachments.",
   "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
