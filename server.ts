@@ -100,6 +100,25 @@ async function requireFirebaseAuth(req: AuthenticatedRequest, res: Response, nex
   next();
 }
 
+const aiRateBuckets = new Map<string, { startedAt: number; count: number }>();
+function rateLimitAi(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const uid = req.authUid;
+  if (!uid) { res.status(401).json({ error: 'Authentication required.' }); return; }
+  const now = Date.now();
+  const bucket = aiRateBuckets.get(uid);
+  if (!bucket || now - bucket.startedAt >= 600000) {
+    aiRateBuckets.set(uid, { startedAt: now, count: 1 });
+    next();
+    return;
+  }
+  if (bucket.count >= 20) {
+    res.status(429).json({ error: 'AI usage limit reached. Please wait a few minutes and try again.' });
+    return;
+  }
+  bucket.count += 1;
+  next();
+}
+
 // OTP Store (in-memory with TTL and rate-limiting)
 interface OtpRecord {
   codeHash: string;
@@ -534,6 +553,7 @@ async function startServer() {
     '/api/ai/transcribe',
     express.raw({ type: '*/*', limit: '10mb' }),
     requireFirebaseAuth,
+    rateLimitAi,
     async (req: AuthenticatedRequest, res) => {
       if (!ai) {
         res.status(503).json({ error: 'Gemini AI key is not configured yet. Please check Settings > Secrets.' });
