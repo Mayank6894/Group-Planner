@@ -1,4 +1,4 @@
-# Security Specification & Threat Model (KinBell)
+# Security Specification & Threat Model (Group Planner - Shared To Do Reminders)
 
 ## 1. Data Invariants
 1. **PII Isolation**: User profiles (`/users/{userId}`) contain email, mobileNumber, and gender. Only `userId == request.auth.uid` may read or write their profile. Invite documents (`/invites/{inviteCode}`) store only masked mobile digits (`inviteePhoneMasked`), never raw phone numbers or emails.
