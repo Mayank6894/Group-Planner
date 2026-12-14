@@ -368,9 +368,17 @@ async function startServer() {
   // Shared Media Upload (Photo, Short Video, Audio)
   app.post(
     '/api/media/upload',
-    express.raw({ type: '*/*', limit: '16mb' }),
     requireFirebaseAuth,
-    (req: AuthenticatedRequest, res) => {
+    express.raw({ type: '*/*', limit: '16mb' }),
+    async (req: AuthenticatedRequest, res) => {
+      const eventId = String(req.headers['x-event-id'] || '');
+      if (!adminDb || !/^[a-zA-Z0-9_-]{1,128}$/.test(eventId)) { res.status(400).json({ error: 'A valid event ID is required.' }); return; }
+      const eventSnap = await adminDb.collection('events').doc(eventId).get();
+      const event = eventSnap.data();
+      const participant = await adminDb.collection('events').doc(eventId).collection('participants').doc(req.authUid!).get();
+      if (!eventSnap.exists || !Array.isArray(event?.participantIds) || !event!.participantIds.includes(req.authUid) || (event?.ownerId !== req.authUid && participant.data()?.canUploadMedia !== true)) {
+        res.status(403).json({ error: 'You do not have permission to upload media to this event.' }); return;
+      }
       const rawMimeHeader = String(req.headers['x-mime-type'] || req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
       const mediaSpec = ALLOWED_MIME_MAP[rawMimeHeader];
       if (!mediaSpec) {
@@ -409,25 +417,41 @@ async function startServer() {
   );
 
   // Serve Shared Media with Range Support (for video/audio scrubbing)
-  app.get('/api/media/:filename', (req, res) => {
+  app.get('/api/media/:filename', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     const filename = String(req.params.filename || '');
     if (!/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(filename)) {
       res.status(400).json({ error: 'Invalid media identifier.' });
       return;
     }
     const resolvedPath = path.resolve(UPLOAD_DIR, filename);
-    if (!resolvedPath.startsWith(UPLOAD_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+    if (!resolvedPath.startsWith(UPLOAD_DIR + path.sep) || !fs.existsSync(resolvedPath) || !adminDb) {
       res.status(404).json({ error: 'Media file not found.' });
       return;
     }
 
+    try {
+      const mediaMatches = await adminDb.collectionGroup('media').where('url', '==', `/api/media/${filename}`).limit(1).get();
+      const mediaDoc = mediaMatches.docs[0];
+      const eventId = mediaDoc?.ref.parent.parent?.id;
+      if (!mediaDoc || !eventId) { res.status(404).json({ error: 'Media record not found.' }); return; }
+      const eventSnap = await adminDb.collection('events').doc(eventId).get();
+      const members = eventSnap.data()?.participantIds;
+      if (!eventSnap.exists || !Array.isArray(members) || !members.includes(req.authUid)) {
+        res.status(403).json({ error: 'You do not have access to this media.' }); return;
+      }
+    } catch (error) {
+      console.error('Media authorization failed:', error);
+      res.status(503).json({ error: 'Media access is temporarily unavailable.' }); return;
+    }
     const ext = path.extname(filename).slice(1).toLowerCase();
     const contentType = EXT_MIME_MAP[ext] || 'application/octet-stream';
     const stat = fs.statSync(resolvedPath);
     const total = stat.size;
     const range = req.headers.range;
 
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Vary', 'Authorization');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Accept-Ranges', 'bytes');
 
     if (range) {
