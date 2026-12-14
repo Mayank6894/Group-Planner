@@ -40,6 +40,7 @@ export const WorkspaceSyncModal: React.FC<WorkspaceSyncModalProps> = ({
   onImportedEvent,
 }) => {
   const { ensureWorkspacePermission } = usePermissionPrompt();
+  const [syncTab, setSyncTab] = useState<'calendar' | 'gmail' | 'backup'>('calendar');
   const [hasToken, setHasToken] = useState(Boolean(getWorkspaceAccessToken()));
   const [connecting, setConnecting] = useState(false);
 
@@ -337,205 +338,235 @@ export const WorkspaceSyncModal: React.FC<WorkspaceSyncModalProps> = ({
           </p>
         )}
 
-        {/* 1. Google Calendar 2-Way Sync */}
-        <div className="rounded-2xl border border-[#DDE5DF] p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Calendar className="w-4 h-4 text-[#2D6A5E]" />
-              <h3 className="text-sm font-semibold text-[#1A2421]">Google Calendar (2-Way Sync)</h3>
-            </div>
+        {/* Clean 3-Tab Switcher */}
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EFF4F0]">
+          {(
+            [
+              { id: 'calendar', label: 'Google Calendar' },
+              { id: 'gmail', label: 'Gmail Alerts' },
+              { id: 'backup', label: 'Drive & Exports' },
+            ] as const
+          ).map((t) => (
             <button
+              key={t.id}
               type="button"
-              disabled={loadingCal}
-              onClick={() => void handleLoadGoogleCalendar()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#CED9D2] bg-white text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
+              onClick={() => setSyncTab(t.id)}
+              className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                syncTab === t.id
+                  ? 'bg-white text-[#1A2421] shadow-sm'
+                  : 'text-[#4F625B] hover:text-[#1A2421]'
+              }`}
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loadingCal ? 'animate-spin' : ''}`} />
-              <span>Load Google Calendar</span>
+              {t.label}
             </button>
-          </div>
-
-          {events.length > 0 && (
-            <div className="space-y-1.5">
-              <p className="text-[11px] font-medium text-[#6B7D76]">Push Group Planner reminders to Google Calendar:</p>
-              <div className="max-h-40 overflow-y-auto divide-y divide-[#EAEFEA] border border-[#DDE5DF] rounded-xl">
-                {events.slice(0, 10).map((evt) => (
-                  <div key={evt.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0">
-                      <p className="font-medium text-[#1A2421] truncate">{evt.title}</p>
-                      <p className="text-[11px] text-[#6B7D76] font-mono-nums">
-                        {evt.startDate} · {formatTime12h(evt.reminderTime)}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={syncingEvtId === evt.id}
-                      onClick={() => handleRequestPushCalendar(evt)}
-                      className="px-3 py-1 rounded-lg bg-[#EFF4F0] text-[#1F4E45] font-medium hover:bg-[#E1EAE4] cursor-pointer shrink-0"
-                    >
-                      {syncingEvtId === evt.id
-                        ? 'Syncing...'
-                        : evt.googleCalendarEventId
-                        ? 'Update Calendar'
-                        : 'Add to Google Cal'}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {gcalEvents.length > 0 && (
-            <div className="space-y-1.5">
-              <p className="text-[11px] font-medium text-[#6B7D76]">Import upcoming Google Calendar events into Group Planner:</p>
-              <div className="max-h-40 overflow-y-auto divide-y divide-[#EAEFEA] border border-[#DDE5DF] rounded-xl">
-                {gcalEvents.map((g) => (
-                  <div key={g.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0">
-                      <p className="font-medium text-[#1A2421] truncate">{g.summary}</p>
-                      <p className="text-[11px] text-[#6B7D76] font-mono-nums">
-                        {g.startDate} · {formatTime12h(g.startTime)}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleImportFromGoogleCalendar(g)}
-                      className="px-3 py-1 rounded-lg bg-[#2D6A5E] text-white font-medium hover:bg-[#24574D] cursor-pointer shrink-0"
-                    >
-                      Import
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          ))}
         </div>
+
+        {/* 1. Google Calendar 2-Way Sync */}
+        {syncTab === 'calendar' && (
+          <div className="rounded-2xl border border-[#DDE5DF] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-[#2D6A5E]" />
+                <h3 className="text-sm font-semibold text-[#1A2421]">Google Calendar (2-Way Sync)</h3>
+              </div>
+              <button
+                type="button"
+                disabled={loadingCal}
+                onClick={() => void handleLoadGoogleCalendar()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#CED9D2] bg-white text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingCal ? 'animate-spin' : ''}`} />
+                <span>Load Google Calendar</span>
+              </button>
+            </div>
+
+            {events.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-medium text-[#6B7D76]">Push Group Planner reminders to Google Calendar:</p>
+                <div className="max-h-48 overflow-y-auto divide-y divide-[#EAEFEA] border border-[#DDE5DF] rounded-xl">
+                  {events.slice(0, 10).map((evt) => (
+                    <div key={evt.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-medium text-[#1A2421] truncate">{evt.title}</p>
+                        <p className="text-[11px] text-[#6B7D76] font-mono-nums">
+                          {evt.startDate} · {formatTime12h(evt.reminderTime)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={syncingEvtId === evt.id}
+                        onClick={() => handleRequestPushCalendar(evt)}
+                        className="px-3 py-1 rounded-lg bg-[#EFF4F0] text-[#1F4E45] font-medium hover:bg-[#E1EAE4] cursor-pointer shrink-0"
+                      >
+                        {syncingEvtId === evt.id
+                          ? 'Syncing...'
+                          : evt.googleCalendarEventId
+                          ? 'Update Calendar'
+                          : 'Add to Google Cal'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {gcalEvents.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-medium text-[#6B7D76]">Import upcoming Google Calendar events into Group Planner:</p>
+                <div className="max-h-40 overflow-y-auto divide-y divide-[#EAEFEA] border border-[#DDE5DF] rounded-xl">
+                  {gcalEvents.map((g) => (
+                    <div key={g.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-medium text-[#1A2421] truncate">{g.summary}</p>
+                        <p className="text-[11px] text-[#6B7D76] font-mono-nums">
+                          {g.startDate} · {formatTime12h(g.startTime)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleImportFromGoogleCalendar(g)}
+                        className="px-3 py-1 rounded-lg bg-[#2D6A5E] text-white font-medium hover:bg-[#24574D] cursor-pointer shrink-0"
+                      >
+                        Import
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 2. Gmail Reminder Alert */}
-        <div className="rounded-2xl border border-[#DDE5DF] p-4 space-y-3">
-          <div className="flex items-center gap-2">
-            <Mail className="w-4 h-4 text-[#2D6A5E]" />
-            <h3 className="text-sm font-semibold text-[#1A2421]">Send Email Reminder via Gmail</h3>
+        {syncTab === 'gmail' && (
+          <div className="rounded-2xl border border-[#DDE5DF] p-4 space-y-3">
+            <div className="flex items-center gap-2">
+              <Mail className="w-4 h-4 text-[#2D6A5E]" />
+              <h3 className="text-sm font-semibold text-[#1A2421]">Send Email Reminder via Gmail</h3>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <select
+                aria-label="Choose reminder to email"
+                value={gmailEventId}
+                onChange={(e) => setGmailEventId(e.target.value)}
+                className="sm:col-span-5 rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
+              >
+                {events.length === 0 ? (
+                  <option value="">General schedule summary</option>
+                ) : (
+                  events.map((evt) => (
+                    <option key={evt.id} value={evt.id}>
+                      {evt.title}
+                    </option>
+                  ))
+                )}
+              </select>
+              <input
+                type="email"
+                value={gmailTo}
+                onChange={(e) => setGmailTo(e.target.value)}
+                placeholder="Recipient email address"
+                className="sm:col-span-4 rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
+              />
+              <button
+                type="button"
+                onClick={() => setGmailConfirmOpen(true)}
+                className="sm:col-span-3 px-4 py-2 rounded-xl bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D] cursor-pointer"
+              >
+                Review &amp; Send
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-            <select
-              aria-label="Choose reminder to email"
-              value={gmailEventId}
-              onChange={(e) => setGmailEventId(e.target.value)}
-              className="sm:col-span-5 rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
-            >
-              {events.length === 0 ? (
-                <option value="">General schedule summary</option>
-              ) : (
-                events.map((evt) => (
-                  <option key={evt.id} value={evt.id}>
-                    {evt.title}
-                  </option>
-                ))
-              )}
-            </select>
-            <input
-              type="email"
-              value={gmailTo}
-              onChange={(e) => setGmailTo(e.target.value)}
-              placeholder="Recipient email address"
-              className="sm:col-span-4 rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
-            />
-            <button
-              type="button"
-              onClick={() => setGmailConfirmOpen(true)}
-              className="sm:col-span-3 px-4 py-2 rounded-xl bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D] cursor-pointer"
-            >
-              Review &amp; Send
-            </button>
-          </div>
-        </div>
+        )}
 
         {/* 3. Google Contacts + Google Drive Backup + WhatsApp + .ICS */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="rounded-2xl border border-[#DDE5DF] p-4 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+        {syncTab === 'backup' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="rounded-2xl border border-[#DDE5DF] p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Users className="w-4 h-4 text-[#2D6A5E]" />
+                  <h3 className="text-sm font-semibold text-[#1A2421]">Google Contacts</h3>
+                </div>
+                <button
+                  type="button"
+                  disabled={loadingContacts}
+                  onClick={() => void handleLoadContacts()}
+                  className="px-2.5 py-1 rounded-lg border border-[#CED9D2] text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
+                >
+                  {loadingContacts ? 'Loading...' : 'Preview'}
+                </button>
+              </div>
+              <p className="text-[11px] text-[#6B7D76]">
+                Pick contacts directly when inviting people inside New Reminder or the People tab.
+              </p>
+              {contacts.length > 0 && (
+                <div className="max-h-28 overflow-y-auto divide-y divide-[#EAEFEA] border border-[#DDE5DF] rounded-xl text-xs">
+                  {contacts.slice(0, 15).map((c) => (
+                    <div key={c.resourceName} className="px-2.5 py-1.5 flex justify-between gap-2">
+                      <span className="font-medium truncate">{c.name}</span>
+                      <span className="font-mono-nums text-[#6B7D76] truncate">{c.phone || c.email}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-[#DDE5DF] p-4 space-y-2.5">
               <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-[#2D6A5E]" />
-                <h3 className="text-sm font-semibold text-[#1A2421]">Google Contacts</h3>
+                <HardDrive className="w-4 h-4 text-[#2D6A5E]" />
+                <h3 className="text-sm font-semibold text-[#1A2421]">Backups &amp; Exports</h3>
               </div>
-              <button
-                type="button"
-                disabled={loadingContacts}
-                onClick={() => void handleLoadContacts()}
-                className="px-2.5 py-1 rounded-lg border border-[#CED9D2] text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
-              >
-                {loadingContacts ? 'Loading...' : 'Preview'}
-              </button>
-            </div>
-            <p className="text-[11px] text-[#6B7D76]">
-              Pick contacts directly when inviting people inside New Reminder or People &amp; Invites.
-            </p>
-            {contacts.length > 0 && (
-              <div className="max-h-28 overflow-y-auto divide-y divide-[#EAEFEA] border border-[#DDE5DF] rounded-xl text-xs">
-                {contacts.slice(0, 15).map((c) => (
-                  <div key={c.resourceName} className="px-2.5 py-1.5 flex justify-between gap-2">
-                    <span className="font-medium truncate">{c.name}</span>
-                    <span className="font-mono-nums text-[#6B7D76] truncate">{c.phone || c.email}</span>
-                  </div>
-                ))}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={backingUpDrive}
+                  onClick={() => void handleBackupToDrive()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#CED9D2] bg-white text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
+                >
+                  <HardDrive className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                  <span>{backingUpDrive ? 'Saving...' : 'Save to Google Drive'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadTextFile(
+                      'group-planner-schedule.ics',
+                      generateIcsCalendarContent(events),
+                      'text/calendar;charset=utf-8'
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#CED9D2] bg-white text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                  <span>All Events (.ics)</span>
+                </button>
+
+                <a
+                  href={buildWhatsAppShareUrl(whatsappScheduleText)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D]"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>WhatsApp Summary</span>
+                </a>
               </div>
-            )}
-          </div>
-
-          <div className="rounded-2xl border border-[#DDE5DF] p-4 space-y-2.5">
-            <div className="flex items-center gap-2">
-              <HardDrive className="w-4 h-4 text-[#2D6A5E]" />
-              <h3 className="text-sm font-semibold text-[#1A2421]">Backups, WhatsApp &amp; Calendar</h3>
+              {driveBackupUrl && (
+                <a
+                  href={driveBackupUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-block text-xs font-medium text-[#2D6A5E] underline"
+                >
+                  Open backup in Google Drive
+                </a>
+              )}
             </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={backingUpDrive}
-                onClick={() => void handleBackupToDrive()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#CED9D2] bg-white text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
-              >
-                <HardDrive className="w-3.5 h-3.5 text-[#2D6A5E]" />
-                <span>{backingUpDrive ? 'Saving...' : 'Save to Google Drive'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  downloadTextFile(
-                    'group-planner-schedule.ics',
-                    generateIcsCalendarContent(events),
-                    'text/calendar;charset=utf-8'
-                  )
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#CED9D2] bg-white text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5 text-[#2D6A5E]" />
-                <span>Apple / Outlook (.ics)</span>
-              </button>
-
-              <a
-                href={buildWhatsAppShareUrl(whatsappScheduleText)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D]"
-              >
-                <MessageCircle className="w-3.5 h-3.5" />
-                <span>Share on WhatsApp</span>
-              </a>
-            </div>
-            {driveBackupUrl && (
-              <a
-                href={driveBackupUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-block text-xs font-medium text-[#2D6A5E] underline"
-              >
-                Open backup in Google Drive
-              </a>
-            )}
           </div>
-        </div>
+        )}
 
         {/* Explicit Confirmation Modal for Sending Gmail */}
         {gmailConfirmOpen && (

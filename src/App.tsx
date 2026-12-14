@@ -17,6 +17,7 @@ import {
   BellRing,
   Calendar as CalendarIcon,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Cloud,
   Copy,
@@ -29,9 +30,9 @@ import {
   MessageSquareText,
   Palette,
   Plus,
-  Repeat,
   Search,
   Share2,
+  SlidersHorizontal,
   Sparkles,
   Users,
   WifiOff,
@@ -103,7 +104,8 @@ export default function App() {
   const [showGuide, setShowGuide] = useState(false);
   const [showAiDrawer, setShowAiDrawer] = useState(false);
   const [showSyncModal, setShowSyncModal] = useState(false);
-  const [showTemplatesBar, setShowTemplatesBar] = useState(false);
+  const [showAccountMenu, setShowAccountMenu] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Invite URL parameter & manual invite entry
   const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(() => {
@@ -131,6 +133,18 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('gp_theme', theme);
   }, [theme]);
+
+  // Close account/settings menu on outside click
+  useEffect(() => {
+    if (!showAccountMenu) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setShowAccountMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [showAccountMenu]);
 
   // Auth listener
   useEffect(() => {
@@ -502,7 +516,7 @@ export default function App() {
             <span className="xl:hidden">Group Planner</span>
           </button>
 
-          {/* Zone 2: 4 Single-line Nav Links */}
+          {/* Zone 2: Core View Navigation */}
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
             <button
               type="button"
@@ -537,13 +551,6 @@ export default function App() {
             >
               Alerts{unreadAlertsCount > 0 ? ` (${unreadAlertsCount})` : ''}
             </button>
-            <button
-              type="button"
-              onClick={() => setShowGuide(true)}
-              className="whitespace-nowrap shrink-0 py-1 text-[#4F625B] hover:text-[#1A2421] transition-colors cursor-pointer"
-            >
-              Guide
-            </button>
           </nav>
 
           {/* Zone 3: 1 Primary CTA */}
@@ -566,20 +573,18 @@ export default function App() {
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-6">
-        {/* Workspace Toolbar */}
+        {/* Consolidated Workspace Toolbar */}
         <div className="mb-6 flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-[#E1E9E3]">
           <div>
             <h1 className="text-xl sm:text-2xl font-semibold text-[#1A2421]">
               Hello, {profile.fullName.split(' ')[0]}
             </h1>
             <p className="text-xs text-[#6B7D76] mt-0.5">
-              Group Planner · {events.length} shared {events.length === 1 ? 'reminder' : 'reminders'} · {profile.mobileNumber} · Synced across devices
+              {events.length} shared {events.length === 1 ? 'reminder' : 'reminders'} · {profile.mobileNumber} · Synced
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <PWAInstallButton />
-
             <button
               type="button"
               onClick={() => setShowAiDrawer(true)}
@@ -598,62 +603,106 @@ export default function App() {
               <span>App Sync</span>
             </button>
 
-            {/* Calming Theme Switcher */}
-            <div
-              className="inline-flex items-center gap-1 rounded-xl border border-[#DDE5DF] bg-white p-1"
-              role="group"
-              aria-label="Color theme"
-            >
-              <Palette className="w-3.5 h-3.5 text-[#6B7D76] ml-1.5 mr-0.5" />
-              {THEME_OPTIONS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => void handleChangeTheme(t.id)}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                    theme === t.id
-                      ? 'bg-[#2D6A5E] text-white'
-                      : 'text-[#4F625B] hover:text-[#1A2421]'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-
-            {notifPerm !== 'granted' && (
+            {/* Unified Settings & Account Menu */}
+            <div className="relative" ref={accountMenuRef}>
               <button
                 type="button"
-                onClick={async () => {
-                  const granted = await ensureNotificationPermission(
-                    'Enable push alerts so you never miss scheduled reminders, daily medicine timings, or group nudges.'
-                  );
-                  if (granted) setNotifPerm('granted');
-                }}
-                className="inline-flex items-center gap-2 rounded-xl border border-[#C9D7CE] bg-white px-3.5 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer whitespace-nowrap shrink-0"
+                onClick={() => setShowAccountMenu((v) => !v)}
+                aria-expanded={showAccountMenu}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#C9D7CE] bg-white px-3.5 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Bell className="w-3.5 h-3.5 text-[#D98A3C]" />
-                <span>Push Alerts</span>
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                <span>Settings</span>
+                <ChevronDown className="w-3.5 h-3.5 text-[#6B7D76]" />
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => setShowJoinPrompt((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#C9D7CE] bg-white px-3.5 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Link2 className="w-3.5 h-3.5 text-[#2D6A5E]" />
-              <span>Join Invite</span>
-            </button>
+              {showAccountMenu && (
+                <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-white border border-[#DDE5DF] shadow-lg p-3 space-y-2.5 z-40">
+                  <div className="px-2 py-1 border-b border-[#EAEFEA]">
+                    <p className="text-xs font-semibold text-[#1A2421] truncate">{profile.fullName}</p>
+                    <p className="text-[11px] text-[#6B7D76] truncate">{profile.email}</p>
+                  </div>
 
-            <button
-              type="button"
-              onClick={() => void signOutWorkspace()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DDE5DF] bg-white px-3 py-2 text-xs font-medium text-[#4F625B] hover:text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Sign out</span>
-            </button>
+                  {/* Theme Switcher */}
+                  <div className="px-2 space-y-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#6B7D76]">
+                      <Palette className="w-3.5 h-3.5" />
+                      <span>Theme</span>
+                    </span>
+                    <div className="grid grid-cols-3 gap-1 rounded-xl bg-[#F6F8F6] border border-[#DDE5DF] p-1">
+                      {THEME_OPTIONS.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => void handleChangeTheme(t.id)}
+                          className={`py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                            theme === t.id
+                              ? 'bg-[#2D6A5E] text-white'
+                              : 'text-[#4F625B] hover:text-[#1A2421]'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="pt-1 border-t border-[#EAEFEA] space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAccountMenu(false);
+                        setShowJoinPrompt((v) => !v);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer"
+                    >
+                      <Link2 className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                      <span>Join with Invite Code</span>
+                    </button>
+
+                    {notifPerm !== 'granted' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setShowAccountMenu(false);
+                          const granted = await ensureNotificationPermission(
+                            'Enable push alerts so you never miss scheduled reminders, daily medicine timings, or group nudges.'
+                          );
+                          if (granted) setNotifPerm('granted');
+                        }}
+                        className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer"
+                      >
+                        <Bell className="w-3.5 h-3.5 text-[#D98A3C]" />
+                        <span>Enable Push Alerts</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAccountMenu(false);
+                        setShowGuide(true);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer"
+                    >
+                      <HelpCircle className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                      <span>Quick Guide</span>
+                    </button>
+
+                    <PWAInstallButton variant="menu" />
+
+                    <button
+                      type="button"
+                      onClick={() => void signOutWorkspace()}
+                      className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-medium text-[#9C2F2A] hover:bg-[#FDF2F2] flex items-center gap-2 cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Sign out</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -824,9 +873,9 @@ export default function App() {
         {/* MAIN VIEW 1: REMINDERS & DETAIL SPLIT */}
         {activeView === 'reminders' && (
           <div className="space-y-5">
-            {/* Weekly Progress & Streak Strip + Quick Templates toggle */}
+            {/* Compact Daily Progress & Routine Streak Strip */}
             {events.length > 0 && (
-              <div className="rounded-2xl bg-white border border-[#DDE5DF] p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="rounded-2xl bg-white border border-[#DDE5DF] px-4 py-3 flex flex-wrap items-center justify-between gap-4">
                 <div className="flex flex-wrap items-center gap-5">
                   <div>
                     <p className="text-[11px] font-medium text-[#6B7D76]">Today’s Checkoffs</p>
@@ -846,44 +895,23 @@ export default function App() {
                       </p>
                     </div>
                   </div>
-                  <div className="h-7 w-px bg-[#EAEFEA] hidden sm:block" />
-                  <div className="hidden sm:flex items-center gap-1.5" aria-label="Last 7 days activity">
-                    {progressStats.last7.map((day) => (
-                      <div key={day.dateStr} className="flex flex-col items-center gap-1">
-                        <span
-                          className={`w-5 h-5 rounded-md border flex items-center justify-center text-[10px] font-medium ${
-                            day.active
-                              ? 'bg-[#2D6A5E] border-[#2D6A5E] text-white'
-                              : 'bg-[#F6F8F6] border-[#DDE5DF] text-[#6B7D76]'
-                          }`}
-                        >
-                          {day.label}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setShowTemplatesBar((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#CED9D2] bg-[#F6F8F6] text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5 text-[#2D6A5E]" />
-                  <span>{showTemplatesBar ? 'Hide Quick Templates' : 'Quick Templates'}</span>
-                </button>
+                <div className="hidden sm:flex items-center gap-1.5" aria-label="Last 7 days activity">
+                  {progressStats.last7.map((day) => (
+                    <span
+                      key={day.dateStr}
+                      className={`w-6 h-6 rounded-md border flex items-center justify-center text-[10px] font-medium ${
+                        day.active
+                          ? 'bg-[#2D6A5E] border-[#2D6A5E] text-white'
+                          : 'bg-[#F6F8F6] border-[#DDE5DF] text-[#6B7D76]'
+                      }`}
+                    >
+                      {day.label}
+                    </span>
+                  ))}
+                </div>
               </div>
-            )}
-
-            {showTemplatesBar && events.length > 0 && (
-              <QuickTemplates
-                onSelectTemplate={(tpl) => {
-                  setEditingEvent(null);
-                  setInitialAiDraft(null);
-                  setInitialTemplate(tpl);
-                  setShowEventModal(true);
-                }}
-              />
             )}
 
             {/* Search & Category Filters */}
@@ -990,14 +1018,6 @@ export default function App() {
                         <Sparkles className="w-4 h-4 text-[#2D6A5E]" />
                         <span>Create with AI Voice</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowGuide(true)}
-                        className="inline-flex items-center gap-2 rounded-xl border border-[#CED9D2] bg-white px-4 py-2.5 text-sm font-medium text-[#3C4E48] hover:bg-[#EFF4F0] cursor-pointer"
-                      >
-                        <HelpCircle className="w-4 h-4" />
-                        <span>Read Quick Guide</span>
-                      </button>
                     </div>
                   </div>
                 </div>
@@ -1044,31 +1064,25 @@ export default function App() {
                               onClick={() => setSelectedEventId(evt.id)}
                               className="flex-1 min-w-0 text-left cursor-pointer"
                             >
-                              <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B7D76]">
-                                <span
-                                  className="px-2 py-0.5 rounded-md border text-[11px] font-medium"
-                                  style={{
-                                    backgroundColor: catAccent.softBg,
-                                    color: catAccent.text,
-                                    borderColor: catAccent.border,
-                                  }}
-                                >
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#6B7D76]">
+                                <span className="font-medium" style={{ color: catAccent.text }}>
                                   {CATEGORY_LABELS[evt.category]}
                                 </span>
+                                <span aria-hidden="true">·</span>
                                 <span className="inline-flex items-center gap-1 font-mono-nums">
                                   <Clock className="w-3 h-3" />
                                   {formatTime12h(evt.reminderTime)}
                                 </span>
                                 {evt.scheduleType !== 'once' && (
-                                  <span className="inline-flex items-center gap-1 capitalize">
-                                    <Repeat className="w-3 h-3" />
-                                    {evt.scheduleType}
-                                  </span>
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="capitalize">{evt.scheduleType}</span>
+                                  </>
                                 )}
                               </div>
 
                               <h3
-                                className={`mt-1.5 text-base font-semibold truncate ${
+                                className={`mt-1 text-base font-semibold truncate ${
                                   isDone ? 'line-through text-[#8A9B94]' : 'text-[#1A2421]'
                                 }`}
                               >

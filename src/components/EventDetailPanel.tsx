@@ -21,6 +21,7 @@ import {
   CalendarPlus,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
   Clock,
   Copy,
   Download,
@@ -31,10 +32,10 @@ import {
   MessageCircle,
   MessageSquareText,
   Mic,
+  MoreHorizontal,
   Plus,
   Printer,
   Receipt,
-  Repeat,
   Send,
   Share2,
   Sparkles,
@@ -163,17 +164,20 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
   const audioChunksRef = useRef<Blob[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Compact dropdown menus & expandable sub-controls
+  const [showSnoozeMenu, setShowSnoozeMenu] = useState(false);
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [showInvitePerms, setShowInvitePerms] = useState(false);
+  const [expandedMemberUid, setExpandedMemberUid] = useState<string | null>(null);
+  const actionMenuWrapRef = useRef<HTMLDivElement | null>(null);
+
   // Invite creation & Google Contacts picker
   const [inviteeName, setInviteeName] = useState('');
   const [inviteeMobile, setInviteeMobile] = useState('');
   const [inviteeRole, setInviteeRole] = useState<InviteRole>('participant');
   const [invitePerms, setInvitePerms] = useState<RolePermissions>({ ...ROLE_PRESETS.participant });
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
-  const [justCreatedInvite, setJustCreatedInvite] = useState<{
-    code: string;
-    name: string;
-    mobile: string;
-  } | null>(null);
   const [googleContacts, setGoogleContacts] = useState<GoogleContactItem[]>([]);
   const [loadingContacts, setLoadingContacts] = useState(false);
   const [showContactsPicker, setShowContactsPicker] = useState(false);
@@ -186,7 +190,23 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
     setSmartPlan(null);
     setConfirmGcalUpdate(false);
     setLogKind(event.category === 'medicine' ? 'taken' : 'followup');
+    setShowSnoozeMenu(false);
+    setShowExportMenu(false);
+    setShowMoreMenu(false);
   }, [event.id, event.category]);
+
+  useEffect(() => {
+    if (!showSnoozeMenu && !showExportMenu && !showMoreMenu) return;
+    const handleDocClick = (e: MouseEvent) => {
+      if (actionMenuWrapRef.current && !actionMenuWrapRef.current.contains(e.target as Node)) {
+        setShowSnoozeMenu(false);
+        setShowExportMenu(false);
+        setShowMoreMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleDocClick);
+    return () => document.removeEventListener('mousedown', handleDocClick);
+  }, [showSnoozeMenu, showExportMenu, showMoreMenu]);
 
   // Sync subcollections in real time
   useEffect(() => {
@@ -265,7 +285,8 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
       (snap) => {
         const list = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<EventInvite, 'id'>) }))
-          .filter((inv) => inv.eventId === event.id);
+          .filter((inv) => inv.eventId === event.id)
+          .sort((a, b) => (a.status === 'pending' && b.status !== 'pending' ? -1 : 1));
         setInvites(list);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'invites')
@@ -947,10 +968,9 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      setJustCreatedInvite({ code, name: cleanName, mobile: cleanMobile });
       setInviteeName('');
       setInviteeMobile('');
-      flashNote(`Invite link created for ${cleanName}. Send it via Text (SMS) or WhatsApp below!`);
+      flashNote(`Invite link created for ${cleanName}. Share via Text (SMS) or WhatsApp below.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `invites/${code}`);
     }
@@ -1044,8 +1064,8 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
 
   return (
     <div className="bg-white border border-[#DDE5DF] rounded-3xl p-5 sm:p-7 space-y-6">
-      {/* Header */}
-      <div className="space-y-4">
+      {/* Header & Consolidated Actions */}
+      <div className="space-y-4" ref={actionMenuWrapRef}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             {onBack && (
@@ -1059,15 +1079,8 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
               </button>
             )}
             <CategoryGraphic category={event.category} size="md" />
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B7D76]">
-              <span
-                className="px-2 py-0.5 rounded-md border text-[11px] font-medium"
-                style={{
-                  backgroundColor: catAccent.softBg,
-                  color: catAccent.text,
-                  borderColor: catAccent.border,
-                }}
-              >
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#6B7D76]">
+              <span className="font-medium" style={{ color: catAccent.text }}>
                 {CATEGORY_LABELS[event.category]}
               </span>
               <span aria-hidden="true">·</span>
@@ -1078,14 +1091,6 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleReadAloud()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#CED9D2] text-xs font-medium text-[#3C4E48] hover:bg-[#EFF4F0] cursor-pointer"
-            >
-              <Volume2 className="w-3.5 h-3.5 text-[#2D6A5E]" />
-              <span>{speaking ? 'Stop' : 'Read Aloud'}</span>
-            </button>
             {canEdit && (
               <button
                 type="button"
@@ -1096,16 +1101,65 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
                 <span>Edit</span>
               </button>
             )}
-            {isOrganizer && (
+
+            <div className="relative">
               <button
                 type="button"
-                onClick={() => void handleDeleteEvent()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E7C8C6] text-xs font-medium text-[#9C2F2A] hover:bg-[#FDF2F2] cursor-pointer"
+                onClick={() => {
+                  setShowMoreMenu((v) => !v);
+                  setShowSnoozeMenu(false);
+                  setShowExportMenu(false);
+                }}
+                aria-label="More reminder actions"
+                className="inline-flex items-center justify-center min-h-[34px] px-2.5 py-1.5 rounded-lg border border-[#CED9D2] text-xs font-medium text-[#3C4E48] hover:bg-[#EFF4F0] cursor-pointer"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Delete</span>
+                <MoreHorizontal className="w-4 h-4" />
               </button>
-            )}
+
+              {showMoreMenu && (
+                <div className="absolute right-0 mt-1.5 w-48 rounded-2xl bg-white border border-[#DDE5DF] shadow-lg p-1.5 z-30 space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMoreMenu(false);
+                      void handleReadAloud();
+                    }}
+                    className="w-full px-3 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer"
+                  >
+                    <Volume2 className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                    <span>{speaking ? 'Stop Reading' : 'Read Aloud'}</span>
+                  </button>
+
+                  {event.participantIds.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        void handleNudgeGroup();
+                      }}
+                      className="w-full px-3 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer"
+                    >
+                      <BellRing className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                      <span>Nudge Group</span>
+                    </button>
+                  )}
+
+                  {isOrganizer && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        void handleDeleteEvent();
+                      }}
+                      className="w-full px-3 py-2 rounded-xl text-left text-xs font-medium text-[#9C2F2A] hover:bg-[#FDF2F2] flex items-center gap-2 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Reminder</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -1115,33 +1169,23 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
             <p className="mt-1.5 text-sm text-[#4F625B] leading-relaxed">{event.description}</p>
           )}
           {(event.medicineDosage || event.policyNumber || event.premiumAmount || event.clientContact) && (
-            <div className="mt-3 flex flex-wrap gap-2 text-xs">
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#4F625B]">
               {event.medicineDosage && (
-                <span className="rounded-lg bg-[#E6F4F2] border border-[#BBE0DC] px-2.5 py-1 text-[#155C55] font-medium">
-                  Dosage: {event.medicineDosage}
-                </span>
+                <span className="font-medium text-[#155C55]">Dosage: {event.medicineDosage}</span>
               )}
               {event.policyNumber && (
-                <span className="rounded-lg bg-[#FAF3E4] border border-[#E8D5AE] px-2.5 py-1 text-[#7A4F12] font-mono-nums font-medium">
-                  Policy #{event.policyNumber}
-                </span>
+                <span className="font-mono-nums font-medium text-[#7A4F12]">Policy #{event.policyNumber}</span>
               )}
               {event.premiumAmount && (
-                <span className="rounded-lg bg-[#FAF3E4] border border-[#E8D5AE] px-2.5 py-1 text-[#7A4F12] font-mono-nums font-medium">
-                  Premium: {event.premiumAmount}
-                </span>
+                <span className="font-mono-nums font-medium text-[#7A4F12]">Premium: {event.premiumAmount}</span>
               )}
-              {event.clientContact && (
-                <span className="rounded-lg bg-[#F6F8F6] border border-[#DDE5DF] px-2.5 py-1 text-[#3C4E48]">
-                  Client: {event.clientContact}
-                </span>
-              )}
+              {event.clientContact && <span>Client: {event.clientContact}</span>}
             </div>
           )}
         </div>
 
-        {/* Quick Reminder Actions Bar */}
-        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+        {/* Clean Consolidated Action Bar */}
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#EAEFEA]">
           {!isViewer && (
             <button
               type="button"
@@ -1173,113 +1217,144 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#F2D9B6] bg-[#FDF6EB] text-xs font-medium text-[#9C5C1A] hover:bg-[#FAF0DF] cursor-pointer whitespace-nowrap"
             >
               <AlertTriangle className="w-3.5 h-3.5" />
-              <span>Log Skipped (Alert Family)</span>
+              <span>Log Skipped</span>
             </button>
           )}
 
           {!isViewer && (
-            <div className="inline-flex items-center rounded-xl border border-[#CED9D2] bg-[#F6F8F6] px-2.5 py-1 gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-[#D98A3C]" />
-              <span className="text-xs text-[#4F625B]">Snooze:</span>
-              {[5, 10, 15, 30, 60].map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => void handleSnooze(m)}
-                  className="px-2 py-1 rounded-lg text-xs font-mono-nums font-medium text-[#1A2421] hover:bg-white transition-colors cursor-pointer"
-                >
-                  {m === 60 ? '1h' : `${m}m`}
-                </button>
-              ))}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSnoozeMenu((v) => !v);
+                  setShowExportMenu(false);
+                  setShowMoreMenu(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#CED9D2] bg-white text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer whitespace-nowrap"
+              >
+                <Clock className="w-3.5 h-3.5 text-[#D98A3C]" />
+                <span>Snooze</span>
+                <ChevronDown className="w-3.5 h-3.5 text-[#6B7D76]" />
+              </button>
+
+              {showSnoozeMenu && (
+                <div className="absolute left-0 mt-1.5 w-36 rounded-2xl bg-white border border-[#DDE5DF] shadow-lg p-1.5 z-30 space-y-0.5">
+                  {[5, 10, 15, 30, 60].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => {
+                        setShowSnoozeMenu(false);
+                        void handleSnooze(m);
+                      }}
+                      className="w-full px-3 py-1.5 rounded-xl text-left text-xs font-mono-nums font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
+                    >
+                      {m === 60 ? '1 hour' : `${m} minutes`}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
-          {event.participantIds.length > 1 && (
-            <button
-              type="button"
-              onClick={() => void handleNudgeGroup()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#CED9D2] bg-white text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer whitespace-nowrap"
-            >
-              <BellRing className="w-3.5 h-3.5 text-[#2D6A5E]" />
-              <span>Nudge Group</span>
-            </button>
-          )}
-        </div>
-
-        {/* Share & Sync Bar: WhatsApp, Google Calendar, .ics, CSV/Excel, Print PDF */}
-        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#EAEFEA]">
           <a
             href={buildWhatsAppShareUrl(whatsappSummaryText)}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C3D9CD] bg-[#E8F1EC] text-xs font-medium text-[#1F4E45] hover:opacity-90 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#C3D9CD] bg-[#E8F1EC] text-xs font-medium text-[#1F4E45] hover:opacity-90 whitespace-nowrap"
           >
             <MessageCircle className="w-3.5 h-3.5" />
-            <span>WhatsApp Share</span>
+            <span>WhatsApp</span>
           </a>
 
-          {!isViewer && (
+          <div className="relative">
             <button
               type="button"
-              disabled={syncingGcal}
               onClick={() => {
-                if (event.googleCalendarEventId) {
-                  setConfirmGcalUpdate(true);
-                } else {
-                  void executeGoogleCalendarSync();
-                }
+                setShowExportMenu((v) => !v);
+                setShowSnoozeMenu(false);
+                setShowMoreMenu(false);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#CED9D2] bg-white text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#CED9D2] bg-white text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer whitespace-nowrap"
             >
               <CalendarPlus className="w-3.5 h-3.5 text-[#2D6A5E]" />
-              <span>
-                {syncingGcal
-                  ? 'Syncing...'
-                  : event.googleCalendarEventId
-                  ? 'Update Google Calendar'
-                  : 'Add to Google Calendar'}
-              </span>
+              <span>Sync &amp; Export</span>
+              <ChevronDown className="w-3.5 h-3.5 text-[#6B7D76]" />
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={() =>
-              downloadTextFile(
-                `${event.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'reminder'}.ics`,
-                generateIcsCalendarContent([event]),
-                'text/calendar;charset=utf-8'
-              )
-            }
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#CED9D2] bg-white text-xs font-medium text-[#3C4E48] hover:bg-[#EFF4F0] cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5 text-[#2D6A5E]" />
-            <span>.ics Calendar</span>
-          </button>
+            {showExportMenu && (
+              <div className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-52 rounded-2xl bg-white border border-[#DDE5DF] shadow-lg p-1.5 z-30 space-y-0.5">
+                {!isViewer && (
+                  <button
+                    type="button"
+                    disabled={syncingGcal}
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      if (event.googleCalendarEventId) {
+                        setConfirmGcalUpdate(true);
+                      } else {
+                        void executeGoogleCalendarSync();
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer"
+                  >
+                    <CalendarPlus className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                    <span>
+                      {syncingGcal
+                        ? 'Syncing...'
+                        : event.googleCalendarEventId
+                        ? 'Update Google Calendar'
+                        : 'Add to Google Calendar'}
+                    </span>
+                  </button>
+                )}
 
-          <button
-            type="button"
-            onClick={() =>
-              downloadTextFile(
-                `${event.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'report'}.csv`,
-                generateEventReportCsv(event, tasks, expenses, logs),
-                'text/csv;charset=utf-8'
-              )
-            }
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#CED9D2] bg-white text-xs font-medium text-[#3C4E48] hover:bg-[#EFF4F0] cursor-pointer whitespace-nowrap"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-[#2D6A5E]" />
-            <span>CSV (Excel)</span>
-          </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportMenu(false);
+                    downloadTextFile(
+                      `${event.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'reminder'}.ics`,
+                      generateIcsCalendarContent([event]),
+                      'text/calendar;charset=utf-8'
+                    );
+                  }}
+                  className="w-full px-3 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                  <span>Download .ics Calendar</span>
+                </button>
 
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#CED9D2] bg-white text-xs font-medium text-[#3C4E48] hover:bg-[#EFF4F0] cursor-pointer whitespace-nowrap"
-          >
-            <Printer className="w-3.5 h-3.5 text-[#2D6A5E]" />
-            <span>Print / PDF</span>
-          </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportMenu(false);
+                    downloadTextFile(
+                      `${event.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'report'}.csv`,
+                      generateEventReportCsv(event, tasks, expenses, logs),
+                      'text/csv;charset=utf-8'
+                    );
+                  }}
+                  className="w-full px-3 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                  <span>Export CSV (Excel)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportMenu(false);
+                    window.print();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                  <span>Print / Save PDF</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Explicit Confirmation Box before updating an existing Google Calendar event */}
@@ -1532,65 +1607,81 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
         <div className="space-y-4">
           {!isViewer && (
             <div className="rounded-2xl bg-[#F6F8F6] border border-[#DDE5DF] p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-[#1A2421]">
-                  {event.category === 'medicine'
-                    ? 'Medicine Taken / Skipped Log & Caregiver History'
-                    : 'Follow-up & Check-in History'}
-                </p>
-                {event.category === 'medicine' && (
-                  <div className="flex items-center gap-2">
+              {event.category === 'medicine' ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-[#1A2421]">
+                      Quick Dose Log &amp; Caregiver Alert
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={savingLog}
+                        onClick={() => void handleAddLog('taken', logNote || 'Dose taken on schedule')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D] cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Mark Taken</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingLog}
+                        onClick={() => void handleAddLog('skipped', logNote || 'Dose skipped')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#FDF2F2] border border-[#E7C8C6] text-xs font-medium text-[#9C2F2A] cursor-pointer"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>Skipped</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={logNote}
+                      onChange={(e) => setLogNote(e.target.value)}
+                      placeholder="Optional note (e.g. BP 120/80, after breakfast)..."
+                      className="flex-1 rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
+                    />
                     <button
                       type="button"
-                      disabled={savingLog}
-                      onClick={() => void handleAddLog('taken', logNote || 'Dose taken on schedule')}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D] cursor-pointer"
+                      disabled={savingLog || !logNote.trim()}
+                      onClick={() => void handleAddLog('note')}
+                      className="px-4 py-2 rounded-xl border border-[#CED9D2] bg-white text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] disabled:opacity-50 cursor-pointer whitespace-nowrap"
                     >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Mark Taken</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={savingLog}
-                      onClick={() => void handleAddLog('skipped', logNote || 'Dose skipped')}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FDF2F2] border border-[#E7C8C6] text-xs font-medium text-[#9C2F2A] cursor-pointer"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      <span>Skipped</span>
+                      Add Note
                     </button>
                   </div>
-                )}
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-2">
-                <select
-                  aria-label="Log entry type"
-                  value={logKind}
-                  onChange={(e) => setLogKind(e.target.value as 'taken' | 'skipped' | 'followup' | 'note')}
-                  className="rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
-                >
-                  <option value="taken">Dose / Task Taken</option>
-                  <option value="skipped">Missed / Skipped (Alerts Group)</option>
-                  <option value="followup">Client / Parent Follow-up</option>
-                  <option value="note">Progress Note</option>
-                </select>
-                <input
-                  type="text"
-                  maxLength={240}
-                  value={logNote}
-                  onChange={(e) => setLogNote(e.target.value)}
-                  placeholder="Optional note (e.g. BP 120/80, client confirmed payment for Friday)..."
-                  className="flex-1 rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
-                />
-                <button
-                  type="button"
-                  disabled={savingLog}
-                  onClick={() => void handleAddLog()}
-                  className="px-4 py-2 rounded-xl bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D] disabled:opacity-60 cursor-pointer whitespace-nowrap"
-                >
-                  {savingLog ? 'Saving...' : 'Save Log'}
-                </button>
-              </div>
+                </>
+              ) : (
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <select
+                    aria-label="Log entry type"
+                    value={logKind === 'taken' || logKind === 'skipped' ? 'followup' : logKind}
+                    onChange={(e) => setLogKind(e.target.value as 'followup' | 'note')}
+                    className="rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
+                  >
+                    <option value="followup">Follow-up Check-in</option>
+                    <option value="note">Progress Note</option>
+                  </select>
+                  <input
+                    type="text"
+                    maxLength={240}
+                    value={logNote}
+                    onChange={(e) => setLogNote(e.target.value)}
+                    placeholder="Add a note (e.g. Client confirmed payment for Friday)..."
+                    className="flex-1 rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingLog}
+                    onClick={() => void handleAddLog()}
+                    className="px-4 py-2 rounded-xl bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                  >
+                    {savingLog ? 'Saving...' : 'Save Log'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -2070,68 +2161,38 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 text-xs text-[#4F625B]">
-                <span className="font-medium text-[#3C4E48]">Permissions:</span>
-                {(
-                  [
-                    ['canEditEvent', 'Edit schedule & invite'],
-                    ['canAssignTasks', 'Assign tasks'],
-                    ['canSplitExpenses', 'Split expenses'],
-                    ['canUploadMedia', 'Upload media'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={invitePerms[key]}
-                      onChange={() => setInvitePerms((prev) => ({ ...prev, [key]: !prev[key] }))}
-                      className="rounded text-[#2D6A5E]"
-                    />
-                    <span>{label}</span>
-                  </label>
-                ))}
-              </div>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowInvitePerms((v) => !v)}
+                  className="text-[11px] font-medium text-[#2D6A5E] hover:underline cursor-pointer"
+                >
+                  {showInvitePerms ? 'Hide role permissions' : 'Customize role permissions'}
+                </button>
 
-              {justCreatedInvite && (() => {
-                const invUrl = `${window.location.origin}/?invite=${justCreatedInvite.code}`;
-                const invMsg = `Hi ${justCreatedInvite.name}, join my Group Planner - Shared To Do Reminders event "${event.title}" so our schedules stay synced: ${invUrl}`;
-                return (
-                  <div className="rounded-xl bg-[#E8F1EC] border border-[#C3D9CD] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-[#1F4E45]">
-                        Invite ready for {justCreatedInvite.name} ({justCreatedInvite.mobile})
-                      </p>
-                      <p className="text-[11px] font-mono-nums text-[#3C5B52] truncate">{invUrl}</p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <a
-                        href={buildSmsShareUrl(invMsg, justCreatedInvite.mobile)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#C3D9CD] text-xs font-medium text-[#1A2421] hover:bg-[#F6F8F6]"
-                      >
-                        <MessageSquareText className="w-3.5 h-3.5 text-[#2D6A5E]" />
-                        <span>Text (SMS)</span>
-                      </a>
-                      <a
-                        href={buildWhatsAppShareUrl(invMsg, justCreatedInvite.mobile)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D]"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        <span>WhatsApp</span>
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => void copyInviteUrl(justCreatedInvite.code)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#C3D9CD] bg-white text-xs font-medium text-[#1A2421] cursor-pointer"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>{copiedCode === justCreatedInvite.code ? 'Copied!' : 'Copy'}</span>
-                      </button>
-                    </div>
+                {showInvitePerms && (
+                  <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-[#4F625B]">
+                    {(
+                      [
+                        ['canEditEvent', 'Edit schedule & invite'],
+                        ['canAssignTasks', 'Assign tasks'],
+                        ['canSplitExpenses', 'Split expenses'],
+                        ['canUploadMedia', 'Upload media'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={invitePerms[key]}
+                          onChange={() => setInvitePerms((prev) => ({ ...prev, [key]: !prev[key] }))}
+                          className="rounded text-[#2D6A5E]"
+                        />
+                        <span>{label}</span>
+                      </label>
+                    ))}
                   </div>
-                );
-              })()}
+                )}
+              </div>
             </form>
           )}
 
@@ -2141,61 +2202,73 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
               Synced Participants ({participants.length})
             </h3>
             <div className="divide-y divide-[#EAEFEA] border border-[#DDE5DF] rounded-2xl overflow-hidden">
-              {participants.map((p) => (
-                <div key={p.uid} className="p-3.5 bg-white space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-medium text-[#1A2421]">
-                        {p.displayName} {p.uid === profile.uid ? '(You)' : ''}
-                      </p>
-                      <p className="text-xs text-[#6B7D76] capitalize">Role: {p.role}</p>
+              {participants.map((p) => {
+                const permsOpen = expandedMemberUid === p.uid;
+                return (
+                  <div key={p.uid} className="p-3.5 bg-white space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-medium text-[#1A2421]">
+                          {p.displayName} {p.uid === profile.uid ? '(You)' : ''}
+                        </p>
+                        <p className="text-xs text-[#6B7D76] capitalize">Role: {p.role}</p>
+                      </div>
+                      {isOrganizer && p.uid !== event.ownerId && (
+                        <div className="flex items-center gap-2">
+                          <select
+                            aria-label={`Role for ${p.displayName}`}
+                            value={p.role}
+                            onChange={(e) => void handleUpdateParticipantRole(p, e.target.value as ParticipantRole)}
+                            className="rounded-lg border border-[#CED9D2] bg-[#F6F8F6] px-2.5 py-1.5 text-xs text-[#1A2421]"
+                          >
+                            <option value="cohost">Co-Host</option>
+                            <option value="participant">Participant</option>
+                            <option value="viewer">Viewer</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => setExpandedMemberUid(permsOpen ? null : p.uid)}
+                            className="px-2.5 py-1.5 rounded-lg border border-[#CED9D2] text-[11px] font-medium text-[#4F625B] hover:bg-[#EFF4F0] cursor-pointer"
+                          >
+                            {permsOpen ? 'Hide' : 'Permissions'}
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    {isOrganizer && p.uid !== event.ownerId && (
-                      <select
-                        aria-label={`Role for ${p.displayName}`}
-                        value={p.role}
-                        onChange={(e) => void handleUpdateParticipantRole(p, e.target.value as ParticipantRole)}
-                        className="rounded-lg border border-[#CED9D2] bg-[#F6F8F6] px-2.5 py-1.5 text-xs text-[#1A2421]"
-                      >
-                        <option value="cohost">Co-Host</option>
-                        <option value="participant">Participant</option>
-                        <option value="viewer">Viewer</option>
-                      </select>
+
+                    {isOrganizer && p.uid !== event.ownerId && permsOpen && (
+                      <div className="flex flex-wrap gap-3 text-[11px] text-[#4F625B] pt-1">
+                        {(
+                          [
+                            ['canEditEvent', 'Edit schedule'],
+                            ['canAssignTasks', 'Assign tasks'],
+                            ['canSplitExpenses', 'Split expenses'],
+                            ['canUploadMedia', 'Share media'],
+                          ] as const
+                        ).map(([field, label]) => (
+                          <label key={field} className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={p[field]}
+                              onChange={() => void handleToggleParticipantPerm(p, field)}
+                              className="rounded text-[#2D6A5E]"
+                            />
+                            <span>{label}</span>
+                          </label>
+                        ))}
+                      </div>
                     )}
                   </div>
-
-                  {isOrganizer && p.uid !== event.ownerId && (
-                    <div className="flex flex-wrap gap-3 text-[11px] text-[#4F625B]">
-                      {(
-                        [
-                          ['canEditEvent', 'Edit schedule'],
-                          ['canAssignTasks', 'Assign tasks'],
-                          ['canSplitExpenses', 'Split expenses'],
-                          ['canUploadMedia', 'Share media'],
-                        ] as const
-                      ).map(([field, label]) => (
-                        <label key={field} className="inline-flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={p[field]}
-                            onChange={() => void handleToggleParticipantPerm(p, field)}
-                            className="rounded text-[#2D6A5E]"
-                          />
-                          <span>{label}</span>
-                        </label>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
-          {/* Generated Invite Links */}
+          {/* Generated Invite Links (single authoritative list) */}
           {invites.length > 0 && (
             <div>
               <h3 className="text-xs font-semibold text-[#1A2421] mb-2.5">
-                Invite Links Sent ({invites.length})
+                Invite Links ({invites.length})
               </h3>
               <div className="space-y-2.5">
                 {invites.map((inv) => {
@@ -2228,7 +2301,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
                             href={buildWhatsAppShareUrl(inviteMsg, targetPhone)}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C3D9CD] bg-[#E8F1EC] text-xs font-medium text-[#1F4E45]"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D]"
                           >
                             <MessageCircle className="w-3.5 h-3.5" />
                             <span>WhatsApp</span>
@@ -2239,16 +2312,18 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#CED9D2] bg-white text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
                           >
                             <Copy className="w-3.5 h-3.5" />
-                            <span>{copiedCode === inv.id ? 'Copied!' : 'Copy Link'}</span>
+                            <span>{copiedCode === inv.id ? 'Copied!' : 'Copy'}</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void shareInvite(inv)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D] cursor-pointer"
-                          >
-                            <Share2 className="w-3.5 h-3.5" />
-                            <span>Share</span>
-                          </button>
+                          {typeof navigator.share === 'function' && (
+                            <button
+                              type="button"
+                              onClick={() => void shareInvite(inv)}
+                              aria-label="More share options"
+                              className="inline-flex items-center justify-center p-1.5 rounded-lg border border-[#CED9D2] bg-white text-[#4F625B] hover:bg-[#EFF4F0] cursor-pointer"
+                            >
+                              <Share2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>

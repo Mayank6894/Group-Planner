@@ -2,6 +2,8 @@ import React, { useRef, useState } from 'react';
 import { doc, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
 import {
   Bell,
+  ChevronDown,
+  ChevronUp,
   Film,
   Image as ImageIcon,
   Mic,
@@ -104,9 +106,11 @@ export const EventModal: React.FC<EventModalProps> = ({
     'family'
   ) as EventCategory;
 
-  const [itemKind, setItemKind] = useState<'event' | 'task'>(
-    initialCat === 'medicine' || initialCat === 'daily' ? 'task' : 'event'
-  );
+  const [createMode, setCreateMode] = useState<'custom' | 'templates' | 'ai'>('custom');
+  const [showMediaSection, setShowMediaSection] = useState(false);
+  const [showInviteSection, setShowInviteSection] = useState(false);
+  const [showCustomPerms, setShowCustomPerms] = useState(false);
+
   const [title, setTitle] = useState(
     existingEvent?.title || initialTemplate?.title || initialAiDraft?.title || ''
   );
@@ -184,7 +188,6 @@ export const EventModal: React.FC<EventModalProps> = ({
     setTitle(tpl.title);
     setDescription(tpl.description);
     setCategory(tpl.category);
-    setItemKind(tpl.category === 'medicine' || tpl.category === 'daily' ? 'task' : 'event');
     setReminderTime(tpl.reminderTime);
     setScheduleType(tpl.scheduleType);
     setRepeatDays(tpl.repeatDays);
@@ -193,6 +196,7 @@ export const EventModal: React.FC<EventModalProps> = ({
     setPolicyNumber(tpl.policyNumber || '');
     setPremiumAmount(tpl.premiumAmount || '');
     setStarterTasks(tpl.suggestedTasks);
+    setCreateMode('custom');
   };
 
   const applyAiParsed = (parsed: ParsedAiReminder) => {
@@ -200,7 +204,6 @@ export const EventModal: React.FC<EventModalProps> = ({
     if (parsed.description) setDescription(parsed.description);
     if (parsed.category && parsed.category in CATEGORY_LABELS) {
       setCategory(parsed.category);
-      setItemKind(parsed.category === 'medicine' || parsed.category === 'daily' ? 'task' : 'event');
     }
     if (parsed.startDate && VALIDATION_LIMITS.DATE_PATTERN.test(parsed.startDate)) {
       setStartDate(parsed.startDate);
@@ -220,6 +223,7 @@ export const EventModal: React.FC<EventModalProps> = ({
     if (Array.isArray(parsed.suggestedTasks)) {
       setStarterTasks(parsed.suggestedTasks.slice(0, 6));
     }
+    setCreateMode('custom');
   };
 
   const handleAiFillText = async (overrideText?: string) => {
@@ -639,91 +643,89 @@ export const EventModal: React.FC<EventModalProps> = ({
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-5">
-          {/* AI Voice-to-Reminder & Quick Templates */}
+          {/* Unified Start Mode Switcher (replaces stacked AI + Templates + Event/Task boxes) */}
           {!isEditing && (
             <div className="space-y-3">
-              <div className="rounded-2xl bg-[#EFF4F0] border border-[#DDE5DF] p-3.5 space-y-2.5">
-                <div className="flex items-center gap-2 text-xs font-semibold text-[#1F4E45]">
-                  <Sparkles className="w-3.5 h-3.5 text-[#2D6A5E]" />
-                  <span>AI Quick Fill (Type or Speak in English / Hindi / Hinglish)</span>
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EFF4F0]">
+                {(
+                  [
+                    { id: 'custom', label: 'Fill Details' },
+                    { id: 'templates', label: 'Quick Templates' },
+                    { id: 'ai', label: 'AI Voice / Text' },
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => setCreateMode(mode.id)}
+                    className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      createMode === mode.id
+                        ? 'bg-white text-[#1A2421] shadow-sm'
+                        : 'text-[#4F625B] hover:text-[#1A2421]'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+
+              {createMode === 'templates' && (
+                <div className="rounded-2xl bg-[#F6F8F6] border border-[#DDE5DF] p-3.5 space-y-2.5">
+                  <p className="text-xs text-[#4F625B]">
+                    Tap a template to pre-fill title, schedule, and starter checklist:
+                  </p>
+                  <QuickTemplates compact onSelectTemplate={applyTemplate} />
                 </div>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={aiPrompt}
-                    onChange={(e) => setAiPrompt(e.target.value)}
-                    placeholder='e.g. "Kal subah 8 baje Papa ki BP medicine" or "Friday 5 PM office review"'
-                    className="flex-1 rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
-                  />
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={aiLoading}
-                      onClick={() => void handleToggleAiVoice()}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer whitespace-nowrap ${
-                        recordingAiVoice
-                          ? 'bg-[#9C2F2A] text-white'
-                          : 'bg-white border border-[#CED9D2] text-[#1A2421]'
-                      }`}
-                    >
-                      {recordingAiVoice ? <Square className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5 text-[#2D6A5E]" />}
-                      <span>{recordingAiVoice ? 'Stop' : 'Speak'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={aiLoading || !aiPrompt.trim()}
-                      onClick={() => void handleAiFillText()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D] disabled:opacity-60 cursor-pointer whitespace-nowrap"
-                    >
-                      <Wand2 className="w-3.5 h-3.5" />
-                      <span>{aiLoading ? 'Filling...' : 'Auto-Fill'}</span>
-                    </button>
+              )}
+
+              {createMode === 'ai' && (
+                <div className="rounded-2xl bg-[#EFF4F0] border border-[#DDE5DF] p-3.5 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#1F4E45]">
+                    <Sparkles className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                    <span>Describe or Speak (English / Hindi / Hinglish)</span>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={aiPrompt}
+                      onChange={(e) => setAiPrompt(e.target.value)}
+                      placeholder='e.g. "Kal subah 8 baje Papa ki BP medicine" or "Friday 5 PM office review"'
+                      className="flex-1 rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
+                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={aiLoading}
+                        onClick={() => void handleToggleAiVoice()}
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer whitespace-nowrap ${
+                          recordingAiVoice
+                            ? 'bg-[#9C2F2A] text-white'
+                            : 'bg-white border border-[#CED9D2] text-[#1A2421]'
+                        }`}
+                      >
+                        {recordingAiVoice ? <Square className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5 text-[#2D6A5E]" />}
+                        <span>{recordingAiVoice ? 'Stop' : 'Speak'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={aiLoading || !aiPrompt.trim()}
+                        onClick={() => void handleAiFillText()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                      >
+                        <Wand2 className="w-3.5 h-3.5" />
+                        <span>{aiLoading ? 'Filling...' : 'Auto-Fill'}</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-
-              <div>
-                <span className="block text-xs font-medium text-[#3C4E48] mb-2">One-Tap Templates</span>
-                <QuickTemplates compact onSelectTemplate={applyTemplate} />
-              </div>
+              )}
             </div>
           )}
 
-          {/* Event vs Task / Medicine Switch */}
-          {!isEditing && (
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EFF4F0]">
-              <button
-                type="button"
-                onClick={() => {
-                  setItemKind('event');
-                  if (category === 'medicine' || category === 'daily') setCategory('family');
-                }}
-                className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                  itemKind === 'event' ? 'bg-white text-[#1A2421] shadow-sm' : 'text-[#4F625B]'
-                }`}
-              >
-                Group Event / Gathering
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setItemKind('task');
-                  setCategory('medicine');
-                  setScheduleType('daily');
-                }}
-                className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                  itemKind === 'task' ? 'bg-white text-[#1A2421] shadow-sm' : 'text-[#4F625B]'
-                }`}
-              >
-                Daily Task / Medicine Timing
-              </button>
-            </div>
-          )}
-
-          {/* Category selector with soft pastel accents */}
+          {/* Category selector */}
           <div>
             <span className="block text-xs font-medium text-[#3C4E48] mb-2">Category</span>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-1.5">
               {(Object.keys(CATEGORY_LABELS) as EventCategory[]).map((cat) => {
                 const accent = CATEGORY_ACCENTS[cat];
                 const active = category === cat;
@@ -737,13 +739,9 @@ export const EventModal: React.FC<EventModalProps> = ({
                         ? { backgroundColor: accent.dot, color: '#FFFFFF', borderColor: accent.dot }
                         : { backgroundColor: accent.softBg, color: accent.text, borderColor: accent.border }
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: active ? '#FFFFFF' : accent.dot }}
-                    />
-                    <span>{CATEGORY_LABELS[cat]}</span>
+                    {CATEGORY_LABELS[cat]}
                   </button>
                 );
               })}
@@ -752,7 +750,7 @@ export const EventModal: React.FC<EventModalProps> = ({
 
           <div>
             <label htmlFor="evt-title" className="block text-xs font-medium text-[#3C4E48] mb-1.5">
-              {itemKind === 'task' ? 'Task or Medicine Reminder Title' : 'Event or Group Task Title'}
+              Reminder or Event Title
             </label>
             <input
               id="evt-title"
@@ -770,7 +768,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                   ? 'e.g. Term policy #4821 renewal & client follow-up'
                   : category === 'school'
                   ? 'e.g. Class 6 science project & PTA parent meeting'
-                  : category === 'medicine' || itemKind === 'task'
+                  : category === 'medicine'
                   ? "e.g. Mom's morning blood pressure medicine (1 tablet)"
                   : 'e.g. Sunday family dinner at Grandma’s'
               }
@@ -1021,241 +1019,277 @@ export const EventModal: React.FC<EventModalProps> = ({
             </label>
           </div>
 
-          {/* Attach Photos, Short Videos, or Audio Files for Shared Context */}
-          <div className="rounded-2xl bg-[#F6F8F6] border border-[#DDE5DF] p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <ImageIcon className="w-4 h-4 text-[#2D6A5E]" />
-                <span className="text-xs font-semibold text-[#1A2421]">
-                  Attach Photos, Short Videos, or Audio Context
-                </span>
-              </div>
-              <span className="text-xs text-[#6B7D76]">Visible to all shared participants</span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept="image/*,video/*,audio/*"
-                onChange={handleFilesSelected}
-                className="hidden"
-              />
+          {/* Collapsible Optional Extras: Media & Invites */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 rounded-xl border border-[#CED9D2] bg-white px-3.5 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
+                onClick={() => setShowMediaSection((v) => !v)}
+                className="inline-flex items-center gap-2 rounded-xl border border-[#CED9D2] bg-[#F6F8F6] px-3.5 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
               >
-                <Upload className="w-3.5 h-3.5 text-[#2D6A5E]" />
-                <span>Add Photo / Video / Audio</span>
+                <ImageIcon className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                <span>
+                  Attach Photo / Video / Audio{queuedMedia.length > 0 ? ` (${queuedMedia.length})` : ''}
+                </span>
+                {showMediaSection ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
               </button>
 
-              {!recordingAudio ? (
+              {!isEditing && (
                 <button
                   type="button"
-                  onClick={() => void handleStartVoiceNote()}
-                  className="inline-flex items-center gap-2 rounded-xl border border-[#CED9D2] bg-white px-3.5 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
+                  onClick={() => setShowInviteSection((v) => !v)}
+                  className="inline-flex items-center gap-2 rounded-xl border border-[#CED9D2] bg-[#F6F8F6] px-3.5 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
                 >
-                  <Mic className="w-3.5 h-3.5 text-[#2D6A5E]" />
-                  <span>Record Voice Note</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleStopVoiceNote}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#9C2F2A] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#822521] cursor-pointer"
-                >
-                  <Square className="w-3.5 h-3.5" />
-                  <span>Stop Recording</span>
+                  <UserPlus className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                  <span>
+                    Invite People{draftInvites.length > 0 ? ` (${draftInvites.length})` : ''}
+                  </span>
+                  {showInviteSection ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                 </button>
               )}
             </div>
 
-            {queuedMedia.length > 0 && (
-              <div className="space-y-2 pt-1">
-                {queuedMedia.map((item) => (
-                  <div
-                    key={item.tempId}
-                    className="rounded-xl bg-white border border-[#DDE5DF] p-2.5 flex items-center gap-3"
+            {showMediaSection && (
+              <div className="rounded-2xl bg-[#F6F8F6] border border-[#DDE5DF] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#1A2421]">
+                    Shared Photos, Videos, or Voice Notes
+                  </span>
+                  <span className="text-xs text-[#6B7D76]">Visible to all participants</span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept="image/*,video/*,audio/*"
+                    onChange={handleFilesSelected}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-2 rounded-xl border border-[#CED9D2] bg-white px-3.5 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
                   >
-                    {item.kind === 'photo' ? (
-                      <img
-                        src={item.previewUrl}
-                        alt={item.fileName}
-                        className="w-12 h-12 rounded-lg object-cover shrink-0 border border-[#EAEFEA]"
-                      />
-                    ) : item.kind === 'video' ? (
-                      <div className="w-12 h-12 rounded-lg bg-[#EFF4F0] flex items-center justify-center text-[#2D6A5E] shrink-0">
-                        <Film className="w-5 h-5" />
-                      </div>
-                    ) : (
-                      <div className="w-12 h-12 rounded-lg bg-[#EFF4F0] flex items-center justify-center text-[#2D6A5E] shrink-0">
-                        <Mic className="w-5 h-5" />
-                      </div>
-                    )}
-                    <div className="flex-1 min-w-0 space-y-1">
-                      <p className="text-xs font-medium text-[#1A2421] truncate">{item.fileName}</p>
-                      <input
-                        type="text"
-                        maxLength={VALIDATION_LIMITS.MAX_MEDIA_CAPTION}
-                        value={item.caption}
-                        onChange={(e) =>
-                          setQueuedMedia((prev) =>
-                            prev.map((m) => (m.tempId === item.tempId ? { ...m, caption: e.target.value } : m))
-                          )
-                        }
-                        placeholder="Add caption (optional)..."
-                        className="w-full rounded-lg border border-[#EAEFEA] px-2.5 py-1 text-[11px] text-[#1A2421]"
-                      />
-                    </div>
+                    <Upload className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                    <span>Upload File</span>
+                  </button>
+
+                  {!recordingAudio ? (
                     <button
                       type="button"
-                      onClick={() => {
-                        URL.revokeObjectURL(item.previewUrl);
-                        setQueuedMedia((prev) => prev.filter((m) => m.tempId !== item.tempId));
-                      }}
-                      aria-label={`Remove ${item.fileName}`}
-                      className="p-1.5 text-[#6B7D76] hover:text-[#9C2F2A]"
+                      onClick={() => void handleStartVoiceNote()}
+                      className="inline-flex items-center gap-2 rounded-xl border border-[#CED9D2] bg-white px-3.5 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Mic className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                      <span>Record Voice Note</span>
                     </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleStopVoiceNote}
+                      className="inline-flex items-center gap-2 rounded-xl bg-[#9C2F2A] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#822521] cursor-pointer"
+                    >
+                      <Square className="w-3.5 h-3.5" />
+                      <span>Stop Recording</span>
+                    </button>
+                  )}
+                </div>
+
+                {queuedMedia.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    {queuedMedia.map((item) => (
+                      <div
+                        key={item.tempId}
+                        className="rounded-xl bg-white border border-[#DDE5DF] p-2.5 flex items-center gap-3"
+                      >
+                        {item.kind === 'photo' ? (
+                          <img
+                            src={item.previewUrl}
+                            alt={item.fileName}
+                            className="w-12 h-12 rounded-lg object-cover shrink-0 border border-[#EAEFEA]"
+                          />
+                        ) : item.kind === 'video' ? (
+                          <div className="w-12 h-12 rounded-lg bg-[#EFF4F0] flex items-center justify-center text-[#2D6A5E] shrink-0">
+                            <Film className="w-5 h-5" />
+                          </div>
+                        ) : (
+                          <div className="w-12 h-12 rounded-lg bg-[#EFF4F0] flex items-center justify-center text-[#2D6A5E] shrink-0">
+                            <Mic className="w-5 h-5" />
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <p className="text-xs font-medium text-[#1A2421] truncate">{item.fileName}</p>
+                          <input
+                            type="text"
+                            maxLength={VALIDATION_LIMITS.MAX_MEDIA_CAPTION}
+                            value={item.caption}
+                            onChange={(e) =>
+                              setQueuedMedia((prev) =>
+                                prev.map((m) => (m.tempId === item.tempId ? { ...m, caption: e.target.value } : m))
+                              )
+                            }
+                            placeholder="Add caption (optional)..."
+                            className="w-full rounded-lg border border-[#EAEFEA] px-2.5 py-1 text-[11px] text-[#1A2421]"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            URL.revokeObjectURL(item.previewUrl);
+                            setQueuedMedia((prev) => prev.filter((m) => m.tempId !== item.tempId));
+                          }}
+                          aria-label={`Remove ${item.fileName}`}
+                          className="p-1.5 text-[#6B7D76] hover:text-[#9C2F2A]"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
+              </div>
+            )}
+
+            {!isEditing && showInviteSection && (
+              <div className="rounded-2xl bg-[#F6F8F6] border border-[#DDE5DF] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#1A2421]">
+                    Invite People (SMS / WhatsApp link generated on save)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={loadingContacts}
+                    onClick={() => void handleLoadGoogleContacts()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#CED9D2] bg-white text-[11px] font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
+                  >
+                    <Users className="w-3 h-3 text-[#2D6A5E]" />
+                    <span>{loadingContacts ? 'Loading...' : 'Google Contacts'}</span>
+                  </button>
+                </div>
+
+                {showContactsPicker && googleContacts.length > 0 && (
+                  <div className="max-h-32 overflow-y-auto rounded-xl bg-white border border-[#DDE5DF] divide-y divide-[#EAEFEA]">
+                    {googleContacts.slice(0, 20).map((c) => (
+                      <button
+                        key={c.resourceName}
+                        type="button"
+                        onClick={() => {
+                          setInvName(c.name);
+                          setInvMobile(c.phone || '');
+                          setShowContactsPicker(false);
+                        }}
+                        className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-xs hover:bg-[#EFF4F0] cursor-pointer"
+                      >
+                        <span className="font-medium text-[#1A2421] truncate">{c.name}</span>
+                        <span className="font-mono-nums text-[#6B7D76] truncate">{c.phone || c.email}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <input
+                    type="text"
+                    value={invName}
+                    onChange={(e) => setInvName(e.target.value)}
+                    placeholder="Friend or family name"
+                    className="sm:col-span-4 rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
+                  />
+                  <input
+                    type="tel"
+                    value={invMobile}
+                    onChange={(e) => setInvMobile(e.target.value)}
+                    placeholder="Mobile number"
+                    className="sm:col-span-4 rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs font-mono-nums text-[#1A2421]"
+                  />
+                  <select
+                    aria-label="Participant role"
+                    value={invRole}
+                    onChange={(e) => {
+                      const role = e.target.value as InviteRole;
+                      setInvRole(role);
+                      setInvPerms({ ...ROLE_PRESETS[role] });
+                    }}
+                    className="sm:col-span-2 rounded-xl border border-[#CED9D2] bg-white px-2.5 py-2 text-xs text-[#1A2421]"
+                  >
+                    <option value="cohost">Co-Host</option>
+                    <option value="participant">Participant</option>
+                    <option value="viewer">Viewer</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleAddDraftInvite}
+                    className="sm:col-span-2 inline-flex items-center justify-center gap-1 rounded-xl bg-white border border-[#CED9D2] px-3 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add</span>
+                  </button>
+                </div>
+
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomPerms((v) => !v)}
+                    className="text-[11px] font-medium text-[#2D6A5E] hover:underline cursor-pointer"
+                  >
+                    {showCustomPerms ? 'Hide role permissions' : 'Customize role permissions'}
+                  </button>
+
+                  {showCustomPerms && (
+                    <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-[#4F625B]">
+                      {(
+                        [
+                          ['canEditEvent', 'Edit schedule'],
+                          ['canAssignTasks', 'Assign tasks'],
+                          ['canSplitExpenses', 'Split expenses'],
+                          ['canUploadMedia', 'Share media'],
+                        ] as const
+                      ).map(([key, label]) => (
+                        <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={invPerms[key]}
+                            onChange={() => setInvPerms((prev) => ({ ...prev, [key]: !prev[key] }))}
+                            className="rounded text-[#2D6A5E]"
+                          />
+                          <span>{label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {draftInvites.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    {draftInvites.map((row) => (
+                      <div
+                        key={row.tempId}
+                        className="flex items-center justify-between gap-3 rounded-xl bg-white border border-[#DDE5DF] px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-medium text-[#1A2421]">{row.name}</span>
+                          <span className="mx-1.5 text-[#8A9B94]">·</span>
+                          <span className="font-mono-nums text-[#4F625B]">{row.mobile}</span>
+                          <span className="mx-1.5 text-[#8A9B94]">·</span>
+                          <span className="text-[#2D6A5E] capitalize">{row.role}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setDraftInvites((prev) => prev.filter((r) => r.tempId !== row.tempId))}
+                          aria-label={`Remove ${row.name}`}
+                          className="text-[#6B7D76] hover:text-[#9C2F2A] p-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
-
-          {/* Add Participants with Google Contacts Picker & Customizable Roles */}
-          {!isEditing && (
-            <div className="rounded-2xl bg-[#F6F8F6] border border-[#DDE5DF] p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <UserPlus className="w-4 h-4 text-[#2D6A5E]" />
-                  <span className="text-xs font-semibold text-[#1A2421]">
-                    Invite Participants &amp; Customize Roles
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  disabled={loadingContacts}
-                  onClick={() => void handleLoadGoogleContacts()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#CED9D2] bg-white text-[11px] font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer"
-                >
-                  <Users className="w-3 h-3 text-[#2D6A5E]" />
-                  <span>{loadingContacts ? 'Loading...' : 'Pick from Google Contacts'}</span>
-                </button>
-              </div>
-
-              {showContactsPicker && googleContacts.length > 0 && (
-                <div className="max-h-32 overflow-y-auto rounded-xl bg-white border border-[#DDE5DF] divide-y divide-[#EAEFEA]">
-                  {googleContacts.slice(0, 20).map((c) => (
-                    <button
-                      key={c.resourceName}
-                      type="button"
-                      onClick={() => {
-                        setInvName(c.name);
-                        setInvMobile(c.phone || '');
-                        setShowContactsPicker(false);
-                      }}
-                      className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-xs hover:bg-[#EFF4F0] cursor-pointer"
-                    >
-                      <span className="font-medium text-[#1A2421] truncate">{c.name}</span>
-                      <span className="font-mono-nums text-[#6B7D76] truncate">{c.phone || c.email}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                <input
-                  type="text"
-                  value={invName}
-                  onChange={(e) => setInvName(e.target.value)}
-                  placeholder="Friend or family name"
-                  className="sm:col-span-4 rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
-                />
-                <input
-                  type="tel"
-                  value={invMobile}
-                  onChange={(e) => setInvMobile(e.target.value)}
-                  placeholder="Mobile number"
-                  className="sm:col-span-4 rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs font-mono-nums text-[#1A2421]"
-                />
-                <select
-                  aria-label="Participant role"
-                  value={invRole}
-                  onChange={(e) => {
-                    const role = e.target.value as InviteRole;
-                    setInvRole(role);
-                    setInvPerms({ ...ROLE_PRESETS[role] });
-                  }}
-                  className="sm:col-span-2 rounded-xl border border-[#CED9D2] bg-white px-2.5 py-2 text-xs text-[#1A2421]"
-                >
-                  <option value="cohost">Co-Host</option>
-                  <option value="participant">Participant</option>
-                  <option value="viewer">Viewer</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={handleAddDraftInvite}
-                  className="sm:col-span-2 inline-flex items-center justify-center gap-1 rounded-xl bg-white border border-[#CED9D2] px-3 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add</span>
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3 text-xs text-[#4F625B]">
-                <span className="font-medium text-[#3C4E48]">Permissions for this person:</span>
-                {(
-                  [
-                    ['canEditEvent', 'Edit schedule'],
-                    ['canAssignTasks', 'Assign tasks'],
-                    ['canSplitExpenses', 'Split expenses'],
-                    ['canUploadMedia', 'Share media'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={invPerms[key]}
-                      onChange={() => setInvPerms((prev) => ({ ...prev, [key]: !prev[key] }))}
-                      className="rounded text-[#2D6A5E]"
-                    />
-                    <span>{label}</span>
-                  </label>
-                ))}
-              </div>
-
-              {draftInvites.length > 0 && (
-                <div className="space-y-2 pt-1">
-                  {draftInvites.map((row) => (
-                    <div
-                      key={row.tempId}
-                      className="flex items-center justify-between gap-3 rounded-xl bg-white border border-[#DDE5DF] px-3 py-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <span className="font-medium text-[#1A2421]">{row.name}</span>
-                        <span className="mx-1.5 text-[#8A9B94]">·</span>
-                        <span className="font-mono-nums text-[#4F625B]">{row.mobile}</span>
-                        <span className="mx-1.5 text-[#8A9B94]">·</span>
-                        <span className="text-[#2D6A5E] capitalize">{row.role}</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setDraftInvites((prev) => prev.filter((r) => r.tempId !== row.tempId))}
-                        aria-label={`Remove ${row.name}`}
-                        className="text-[#6B7D76] hover:text-[#9C2F2A] p-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
 
           {error && (
             <p className="text-xs text-[#9C2F2A] bg-[#FDF2F2] border border-[#F3C5C3] rounded-xl px-3.5 py-2.5">

@@ -3,7 +3,7 @@ import { Download, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
-  variant?: 'toolbar' | 'card';
+  variant?: 'toolbar' | 'card' | 'menu';
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'toolbar' }) => {
@@ -22,10 +22,12 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 't
         className={
           variant === 'card'
             ? 'inline-flex items-center gap-2 rounded-xl bg-[#2D6A5E] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#24574D] transition-colors whitespace-nowrap shrink-0 min-h-[44px]'
-            : 'inline-flex items-center gap-2 rounded-xl border border-[#C9D7CE] bg-white px-3.5 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] transition-colors whitespace-nowrap shrink-0 min-h-[40px]'
+            : variant === 'menu'
+              ? 'w-full px-2.5 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer'
+              : 'inline-flex items-center gap-2 rounded-xl border border-[#C9D7CE] bg-white px-3.5 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] transition-colors whitespace-nowrap shrink-0 min-h-[40px]'
         }
       >
-        <Download className="w-4 h-4 text-[#2D6A5E]" />
+        <Download className={variant === 'menu' ? 'w-3.5 h-3.5 text-[#2D6A5E]' : 'w-4 h-4 text-[#2D6A5E]'} />
         <span>Install App</span>
       </button>
     );
@@ -37,9 +39,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 't
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="inline-flex items-center gap-2 rounded-xl border border-[#C9D7CE] bg-white px-3.5 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+          className={
+            variant === 'menu'
+              ? 'w-full px-2.5 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer'
+              : 'inline-flex items-center gap-2 rounded-xl border border-[#C9D7CE] bg-white px-3.5 py-2 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] transition-colors whitespace-nowrap shrink-0 min-h-[40px]'
+          }
         >
-          <Smartphone className="w-4 h-4 text-[#2D6A5E]" />
+          <Smartphone className={variant === 'menu' ? 'w-3.5 h-3.5 text-[#2D6A5E]' : 'w-4 h-4 text-[#2D6A5E]'} />
           <span>Install on iPhone</span>
         </button>
 

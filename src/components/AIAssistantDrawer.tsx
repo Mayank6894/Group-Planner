@@ -27,11 +27,13 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({
   onCreateFromAi,
 }) => {
   const { ensureMicrophonePermission } = usePermissionPrompt();
+  const [activeTab, setActiveTab] = useState<'chat' | 'voice'>('chat');
+
   const [question, setQuestion] = useState('');
   const [messages, setMessages] = useState<Array<{ role: 'user' | 'ai'; text: string }>>([
     {
       role: 'ai',
-      text: `Hi ${profile.fullName.split(' ')[0]}! Ask me about your schedule, split balances, or speak/type a natural request (English, Hindi, or Hinglish) to create a reminder automatically.`,
+      text: `Hi ${profile.fullName.split(' ')[0]}! Ask me about your schedule, medicine timings, or message drafts — or switch to "Voice / Text Create" to make a reminder hands-free.`,
     },
   ]);
   const [loadingChat, setLoadingChat] = useState(false);
@@ -177,14 +179,14 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-sm p-4 overflow-y-auto">
-      <div className="w-full max-w-2xl bg-white border border-[#DDE5DF] rounded-3xl p-6 sm:p-7 shadow-xl my-6 max-h-[92vh] flex flex-col gap-5">
+      <div className="w-full max-w-2xl bg-white border border-[#DDE5DF] rounded-3xl p-6 sm:p-7 shadow-xl my-6 max-h-[92vh] flex flex-col gap-4">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-[#E8F1EC] text-[#2D6A5E] flex items-center justify-center shrink-0">
               <Sparkles className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-xs font-medium text-[#2D6A5E]">AI Smart Planner &amp; Voice Tools</p>
+              <p className="text-xs font-medium text-[#2D6A5E]">AI Smart Planner</p>
               <h2 className="text-xl font-semibold text-[#1A2421]">Group Planner AI Assistant</h2>
             </div>
           </div>
@@ -198,48 +200,60 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({
           </button>
         </div>
 
-        {/* Voice-to-Reminder & Natural Language Parser */}
-        <div className="rounded-2xl bg-[#F6F8F6] border border-[#DDE5DF] p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-semibold text-[#1A2421]">
-              Voice &amp; Natural Language Reminder Creator (English / Hindi / Hinglish)
-            </p>
-            <button
-              type="button"
-              disabled={loadingTts}
-              onClick={() => void handleDailyBriefingTts()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#CED9D2] bg-white px-3 py-1.5 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer disabled:opacity-60"
-            >
-              <Volume2 className="w-3.5 h-3.5 text-[#2D6A5E]" />
-              <span>{loadingTts ? 'Preparing voice...' : 'Read Daily Briefing'}</span>
-            </button>
-          </div>
+        {/* Clean 2-Tab Switcher */}
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EFF4F0]">
+          <button
+            type="button"
+            onClick={() => setActiveTab('chat')}
+            className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+              activeTab === 'chat' ? 'bg-white text-[#1A2421] shadow-sm' : 'text-[#4F625B] hover:text-[#1A2421]'
+            }`}
+          >
+            Ask &amp; Daily Briefing
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('voice')}
+            className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+              activeTab === 'voice' ? 'bg-white text-[#1A2421] shadow-sm' : 'text-[#4F625B] hover:text-[#1A2421]'
+            }`}
+          >
+            Voice / Text Create
+          </button>
+        </div>
 
-          {speakingAudioUrl && (
-            <audio src={speakingAudioUrl} controls autoPlay className="w-full h-9" />
-          )}
+        {activeTab === 'voice' ? (
+          <div className="rounded-2xl bg-[#F6F8F6] border border-[#DDE5DF] p-5 space-y-4">
+            <div>
+              <p className="text-sm font-semibold text-[#1A2421]">
+                Create Reminder Hands-Free (English / Hindi / Hinglish)
+              </p>
+              <p className="text-xs text-[#6B7D76] mt-0.5">
+                Speak or type naturally and AI will automatically set the category, time, repeat schedule, and starter tasks.
+              </p>
+            </div>
 
-          <div className="flex flex-col sm:flex-row gap-2">
             <input
               type="text"
               value={magicInput}
               onChange={(e) => setMagicInput(e.target.value)}
               placeholder='e.g. "Daily 8 AM Dad BP medicine" or "Sunday Goa trip hotel split"'
-              className="flex-1 rounded-xl border border-[#CED9D2] bg-white px-3.5 py-2.5 text-xs text-[#1A2421]"
+              className="w-full rounded-xl border border-[#CED9D2] bg-white px-3.5 py-2.5 text-xs text-[#1A2421]"
             />
-            <div className="flex items-center gap-2">
+
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 disabled={parsingMagic}
                 onClick={() => void handleToggleVoice()}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-medium cursor-pointer whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-medium cursor-pointer whitespace-nowrap ${
                   recordingVoice
                     ? 'bg-[#9C2F2A] text-white'
                     : 'bg-white border border-[#CED9D2] text-[#1A2421] hover:bg-[#EFF4F0]'
                 }`}
               >
                 {recordingVoice ? <Square className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5 text-[#2D6A5E]" />}
-                <span>{recordingVoice ? 'Stop & Parse' : 'Speak'}</span>
+                <span>{recordingVoice ? 'Stop & Parse' : 'Speak Reminder'}</span>
               </button>
               <button
                 type="button"
@@ -252,72 +266,89 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({
               </button>
             </div>
           </div>
-        </div>
-
-        {/* Assistant Chat */}
-        <div className="flex-1 min-h-[220px] max-h-[300px] overflow-y-auto space-y-3 rounded-2xl border border-[#DDE5DF] bg-[#FAFBFA] p-4">
-          {messages.map((m, idx) => (
-            <div
-              key={idx}
-              className={`rounded-2xl px-4 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
-                m.role === 'user'
-                  ? 'ml-auto max-w-[85%] bg-[#2D6A5E] text-white'
-                  : 'mr-auto max-w-[90%] bg-white border border-[#DDE5DF] text-[#1A2421]'
-              }`}
-            >
-              {m.text}
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-[#6B7D76]">Listen to today&apos;s summary or chat below</span>
+              <button
+                type="button"
+                disabled={loadingTts}
+                onClick={() => void handleDailyBriefingTts()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#CED9D2] bg-white px-3 py-1.5 text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] cursor-pointer disabled:opacity-60"
+              >
+                <Volume2 className="w-3.5 h-3.5 text-[#2D6A5E]" />
+                <span>{loadingTts ? 'Preparing voice...' : 'Read Daily Briefing'}</span>
+              </button>
             </div>
-          ))}
-          {loadingChat && (
-            <div className="mr-auto max-w-[70%] rounded-2xl bg-white border border-[#DDE5DF] px-4 py-2.5 text-xs text-[#6B7D76]">
-              Thinking through your reminders...
-            </div>
-          )}
-        </div>
 
-        {/* Quick Prompt Chips */}
-        <div className="flex flex-wrap gap-1.5">
-          {QUICK_PROMPTS.map((qp) => (
-            <button
-              key={qp}
-              type="button"
-              onClick={() => void handleAsk(qp)}
-              className="px-3 py-1.5 rounded-lg bg-[#EFF4F0] text-[11px] font-medium text-[#3C4E48] hover:bg-[#E1EAE4] cursor-pointer text-left"
+            {speakingAudioUrl && (
+              <audio src={speakingAudioUrl} controls autoPlay className="w-full h-9" />
+            )}
+
+            <div className="flex-1 min-h-[220px] max-h-[300px] overflow-y-auto space-y-3 rounded-2xl border border-[#DDE5DF] bg-[#FAFBFA] p-4">
+              {messages.map((m, idx) => (
+                <div
+                  key={idx}
+                  className={`rounded-2xl px-4 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
+                    m.role === 'user'
+                      ? 'ml-auto max-w-[85%] bg-[#2D6A5E] text-white'
+                      : 'mr-auto max-w-[90%] bg-white border border-[#DDE5DF] text-[#1A2421]'
+                  }`}
+                >
+                  {m.text}
+                </div>
+              ))}
+              {loadingChat && (
+                <div className="mr-auto max-w-[70%] rounded-2xl bg-white border border-[#DDE5DF] px-4 py-2.5 text-xs text-[#6B7D76]">
+                  Thinking through your reminders...
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_PROMPTS.map((qp) => (
+                <button
+                  key={qp}
+                  type="button"
+                  onClick={() => void handleAsk(qp)}
+                  className="px-3 py-1.5 rounded-lg bg-[#EFF4F0] text-[11px] font-medium text-[#3C4E48] hover:bg-[#E1EAE4] cursor-pointer text-left"
+                >
+                  {qp}
+                </button>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleAsk(question);
+              }}
+              className="flex items-center gap-2"
             >
-              {qp}
-            </button>
-          ))}
-        </div>
+              <input
+                type="text"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                placeholder="Ask anything about your reminders, tasks, policies, or splits..."
+                className="flex-1 rounded-xl border border-[#CED9D2] bg-white px-3.5 py-2.5 text-xs text-[#1A2421]"
+              />
+              <button
+                type="submit"
+                disabled={loadingChat || !question.trim()}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D] disabled:opacity-60 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Ask</span>
+              </button>
+            </form>
+          </>
+        )}
 
         {error && (
           <p className="text-xs text-[#9C2F2A] bg-[#FDF2F2] border border-[#F3C5C3] rounded-xl px-3.5 py-2">
             {error}
           </p>
         )}
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleAsk(question);
-          }}
-          className="flex items-center gap-2"
-        >
-          <input
-            type="text"
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Ask anything about your reminders, tasks, policies, or splits..."
-            className="flex-1 rounded-xl border border-[#CED9D2] bg-white px-3.5 py-2.5 text-xs text-[#1A2421]"
-          />
-          <button
-            type="submit"
-            disabled={loadingChat || !question.trim()}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#2D6A5E] text-xs font-medium text-white hover:bg-[#24574D] disabled:opacity-60 cursor-pointer"
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span>Ask</span>
-          </button>
-        </form>
       </div>
     </div>
   );
