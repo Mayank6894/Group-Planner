@@ -15,7 +15,7 @@ export const VALIDATION_LIMITS = {
   MAX_MEDIA_BYTES: 16 * 1024 * 1024,
   ID_PATTERN: /^[a-zA-Z0-9_-]+$/,
   DATE_PATTERN: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/,
-  TIME_PATTERN: /^[0-2][0-9]:[0-5][0-9]$/,
+  TIME_PATTERN: /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/,
 } as const;
 
 export type GenderOption = 'female' | 'male' | 'non-binary' | 'prefer-not-to-say';
