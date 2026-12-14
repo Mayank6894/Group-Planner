@@ -1,0 +1,702 @@
+import crypto from 'crypto';
+import dotenv from 'dotenv';
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
+import { GoogleGenAI, Type } from '@google/genai';
+import { initializeApp, getApps, getApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import fs from 'fs';
+import http from 'http';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import { WebSocketServer, WebSocket } from 'ws';
+
+dotenv.config();
+
+const geminiApiKey = process.env.GEMINI_API_KEY || '';
+const ai = geminiApiKey
+  ? new GoogleGenAI({
+      apiKey: geminiApiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    })
+  : null;
+
+const ttsAi = geminiApiKey
+  ? new GoogleGenAI({
+      apiKey: geminiApiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    })
+  : null;
+
+interface FirebaseAppletConfig {
+  projectId?: string;
+}
+
+function loadFirebaseConfig(): FirebaseAppletConfig {
+  const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+  if (!fs.existsSync(cfgPath)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as FirebaseAppletConfig;
+  } catch {
+    return {};
+  }
+}
+
+const firebaseConfig = loadFirebaseConfig();
+const isValidProject =
+  typeof firebaseConfig.projectId === 'string' &&
+  firebaseConfig.projectId.length > 0 &&
+  firebaseConfig.projectId !== 'remixed-project-id';
+
+const adminApp = isValidProject
+  ? getApps().length
+    ? getApp()
+    : initializeApp({ projectId: firebaseConfig.projectId })
+  : null;
+
+interface AuthenticatedRequest extends Request {
+  authUid?: string;
+  authEmail?: string;
+}
+
+async function verifyBearerToken(token: string): Promise<{ uid: string; email: string } | null> {
+  if (!adminApp || !token) return null;
+  try {
+    const decoded = await getAuth(adminApp).verifyIdToken(token);
+    return {
+      uid: decoded.uid,
+      email: typeof decoded.email === 'string' ? decoded.email : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function requireFirebaseAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const header = req.headers.authorization || '';
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  if (!match) {
+    res.status(401).json({ error: 'Missing Authorization Bearer token' });
+    return;
+  }
+  const verified = await verifyBearerToken(match[1]);
+  if (!verified) {
+    res.status(401).json({ error: 'Invalid or expired authentication token' });
+    return;
+  }
+  req.authUid = verified.uid;
+  req.authEmail = verified.email;
+  next();
+}
+
+// OTP Store (in-memory with TTL and rate-limiting)
+interface OtpRecord {
+  codeHash: string;
+  mobileNumber: string;
+  expiresAt: number;
+  attempts: number;
+  lastSentAt: number;
+  sentCount: number;
+}
+const otpStore = new Map<string, OtpRecord>();
+
+function hashOtp(uid: string, mobile: string, code: string): string {
+  return crypto.createHash('sha256').update(`${uid}:${mobile}:${code}`).digest('hex');
+}
+
+// Media upload directory
+const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
+const ALLOWED_MIME_MAP: Record<string, { ext: string; kind: 'photo' | 'video' | 'audio' }> = {
+  'image/jpeg': { ext: 'jpg', kind: 'photo' },
+  'image/jpg': { ext: 'jpg', kind: 'photo' },
+  'image/png': { ext: 'png', kind: 'photo' },
+  'image/webp': { ext: 'webp', kind: 'photo' },
+  'image/gif': { ext: 'gif', kind: 'photo' },
+  'video/mp4': { ext: 'mp4', kind: 'video' },
+  'video/webm': { ext: 'webm', kind: 'video' },
+  'video/quicktime': { ext: 'mov', kind: 'video' },
+  'audio/mpeg': { ext: 'mp3', kind: 'audio' },
+  'audio/mp3': { ext: 'mp3', kind: 'audio' },
+  'audio/mp4': { ext: 'm4a', kind: 'audio' },
+  'audio/webm': { ext: 'webm', kind: 'audio' },
+  'audio/ogg': { ext: 'ogg', kind: 'audio' },
+  'audio/wav': { ext: 'wav', kind: 'audio' },
+};
+
+const EXT_MIME_MAP: Record<string, string> = {
+  jpg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  ogg: 'audio/ogg',
+  wav: 'audio/wav',
+};
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (request, socket, head) => {
+    try {
+      const reqUrl = new URL(request.url || '/', 'http://localhost');
+      if (reqUrl.pathname === '/ws') {
+        wss.handleUpgrade(request, socket, head, (ws) => {
+          wss.emit('connection', ws, request);
+        });
+        return;
+      }
+      const protocol = request.headers['sec-websocket-protocol'];
+      if (protocol === 'vite-hmr' || protocol === 'vite-ping') {
+        return;
+      }
+    } catch {
+      // malformed URL
+    }
+    socket.destroy();
+  });
+
+  // Connected WebSocket clients per UID
+  const clientsByUid = new Map<string, Set<WebSocket>>();
+
+  function registerSocket(uid: string, ws: WebSocket) {
+    let set = clientsByUid.get(uid);
+    if (!set) {
+      set = new Set();
+      clientsByUid.set(uid, set);
+    }
+    set.add(ws);
+  }
+
+  function unregisterSocket(uid: string | null, ws: WebSocket) {
+    if (!uid) return;
+    const set = clientsByUid.get(uid);
+    if (set) {
+      set.delete(ws);
+      if (set.size === 0) clientsByUid.delete(uid);
+    }
+  }
+
+  wss.on('connection', async (ws, req) => {
+    let authedUid: string | null = null;
+    try {
+      const reqUrl = new URL(req.url || '/', 'http://localhost');
+      const token = reqUrl.searchParams.get('token') || '';
+      if (token) {
+        const verified = await verifyBearerToken(token);
+        if (verified) {
+          authedUid = verified.uid;
+          registerSocket(authedUid, ws);
+          ws.send(JSON.stringify({ type: 'connected', uid: authedUid }));
+        }
+      }
+    } catch {
+      // wait for auth message
+    }
+
+    ws.on('message', async (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as { type?: string; token?: string };
+        if (msg.type === 'auth' && typeof msg.token === 'string') {
+          const verified = await verifyBearerToken(msg.token);
+          if (verified) {
+            if (authedUid && authedUid !== verified.uid) {
+              unregisterSocket(authedUid, ws);
+            }
+            authedUid = verified.uid;
+            registerSocket(authedUid, ws);
+            ws.send(JSON.stringify({ type: 'connected', uid: authedUid }));
+          }
+        } else if (msg.type === 'ping') {
+          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    });
+
+    ws.on('close', () => {
+      unregisterSocket(authedUid, ws);
+    });
+  });
+
+  // Health endpoint
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, service: 'group-planner-server', ts: Date.now() });
+  });
+
+  // OTP Send
+  app.post('/api/otp/send', express.json({ limit: '16kb' }), requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
+    const uid = req.authUid!;
+    const rawMobile = typeof req.body?.mobileNumber === 'string' ? req.body.mobileNumber.trim() : '';
+    const normalizedMobile = rawMobile.replace(/[\s\-()]/g, '');
+
+    if (!/^\+?[0-9]{6,18}$/.test(normalizedMobile)) {
+      res.status(400).json({ error: 'Please enter a valid mobile number (6 to 18 digits).' });
+      return;
+    }
+
+    const now = Date.now();
+    const existing = otpStore.get(uid);
+    if (existing && now - existing.lastSentAt < 600000 && existing.sentCount >= 8) {
+      res.status(429).json({ error: 'Too many OTP requests. Please wait a few minutes and try again.' });
+      return;
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const codeHash = hashOtp(uid, normalizedMobile, code);
+
+    otpStore.set(uid, {
+      codeHash,
+      mobileNumber: normalizedMobile,
+      expiresAt: now + 5 * 60 * 1000,
+      attempts: 0,
+      lastSentAt: now,
+      sentCount: existing && now - existing.lastSentAt < 600000 ? existing.sentCount + 1 : 1,
+    });
+
+    res.json({
+      ok: true,
+      expiresInSeconds: 300,
+      mobileNumber: normalizedMobile,
+      previewOtp: code,
+    });
+  });
+
+  // OTP Verify
+  app.post('/api/otp/verify', express.json({ limit: '16kb' }), requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
+    const uid = req.authUid!;
+    const rawMobile = typeof req.body?.mobileNumber === 'string' ? req.body.mobileNumber.trim() : '';
+    const normalizedMobile = rawMobile.replace(/[\s\-()]/g, '');
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+
+    if (!/^[0-9]{6}$/.test(code)) {
+      res.status(400).json({ error: 'Enter the 6-digit OTP code.' });
+      return;
+    }
+
+    const record = otpStore.get(uid);
+    if (!record) {
+      res.status(400).json({ error: 'No active OTP found. Request a new code first.' });
+      return;
+    }
+    if (Date.now() > record.expiresAt) {
+      otpStore.delete(uid);
+      res.status(400).json({ error: 'OTP expired. Please request a fresh code.' });
+      return;
+    }
+    if (record.mobileNumber !== normalizedMobile) {
+      res.status(400).json({ error: 'Mobile number does not match the code requested.' });
+      return;
+    }
+    if (record.attempts >= 5) {
+      otpStore.delete(uid);
+      res.status(429).json({ error: 'Too many failed attempts. Please request a new OTP.' });
+      return;
+    }
+
+    record.attempts += 1;
+    const candidateHash = hashOtp(uid, normalizedMobile, code);
+    const a = Buffer.from(candidateHash, 'hex');
+    const b = Buffer.from(record.codeHash, 'hex');
+
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      res.status(400).json({ error: 'Incorrect OTP code. Please check and try again.' });
+      return;
+    }
+
+    otpStore.delete(uid);
+    res.json({ verified: true, verifiedAt: new Date().toISOString() });
+  });
+
+  // Real-time push notification relay over WebSockets
+  app.post('/api/notify', express.json({ limit: '32kb' }), requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
+    const targetUids = Array.isArray(req.body?.targetUids) ? req.body.targetUids.slice(0, 25) : [];
+    const eventId = typeof req.body?.eventId === 'string' ? req.body.eventId.slice(0, 128) : '';
+    const title = typeof req.body?.title === 'string' ? req.body.title.slice(0, 120) : 'Group Planner Reminder';
+    const body = typeof req.body?.body === 'string' ? req.body.body.slice(0, 300) : '';
+    const kind = typeof req.body?.kind === 'string' ? req.body.kind.slice(0, 32) : 'reminder';
+
+    const payload = JSON.stringify({
+      type: 'push_notification',
+      eventId,
+      title,
+      body,
+      kind,
+      senderUid: req.authUid,
+      timestamp: Date.now(),
+    });
+
+    let delivered = 0;
+    for (const targetUid of targetUids) {
+      if (typeof targetUid !== 'string') continue;
+      const sockets = clientsByUid.get(targetUid);
+      if (!sockets) continue;
+      for (const client of sockets) {
+        if (client.readyState === WebSocket.OPEN) {
+          client.send(payload);
+          delivered += 1;
+        }
+      }
+    }
+
+    res.json({ ok: true, delivered });
+  });
+
+  // Shared Media Upload (Photo, Short Video, Audio)
+  app.post(
+    '/api/media/upload',
+    express.raw({ type: '*/*', limit: '16mb' }),
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res) => {
+      const rawMimeHeader = String(req.headers['x-mime-type'] || req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+      const mediaSpec = ALLOWED_MIME_MAP[rawMimeHeader];
+      if (!mediaSpec) {
+        res.status(400).json({
+          error: 'Unsupported media format. Please upload a photo (JPG/PNG/WebP/GIF), short video (MP4/WebM/MOV), or audio clip (MP3/M4A/WebM/OGG/WAV).',
+        });
+        return;
+      }
+
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || buf.length === 0) {
+        res.status(400).json({ error: 'Uploaded file is empty.' });
+        return;
+      }
+      if (buf.length > 16 * 1024 * 1024) {
+        res.status(413).json({ error: 'File exceeds 16 MB limit.' });
+        return;
+      }
+
+      const safeFileName = `${crypto.randomUUID()}.${mediaSpec.ext}`;
+      const resolvedPath = path.resolve(UPLOAD_DIR, safeFileName);
+      if (!resolvedPath.startsWith(UPLOAD_DIR + path.sep)) {
+        res.status(400).json({ error: 'Invalid target file path.' });
+        return;
+      }
+
+      fs.writeFileSync(resolvedPath, buf);
+      res.json({
+        ok: true,
+        url: `/api/media/${safeFileName}`,
+        kind: mediaSpec.kind,
+        mimeType: rawMimeHeader,
+        sizeBytes: buf.length,
+      });
+    },
+  );
+
+  // Serve Shared Media with Range Support (for video/audio scrubbing)
+  app.get('/api/media/:filename', (req, res) => {
+    const filename = String(req.params.filename || '');
+    if (!/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(filename)) {
+      res.status(400).json({ error: 'Invalid media identifier.' });
+      return;
+    }
+    const resolvedPath = path.resolve(UPLOAD_DIR, filename);
+    if (!resolvedPath.startsWith(UPLOAD_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+      res.status(404).json({ error: 'Media file not found.' });
+      return;
+    }
+
+    const ext = path.extname(filename).slice(1).toLowerCase();
+    const contentType = EXT_MIME_MAP[ext] || 'application/octet-stream';
+    const stat = fs.statSync(resolvedPath);
+    const total = stat.size;
+    const range = req.headers.range;
+
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('Accept-Ranges', 'bytes');
+
+    if (range) {
+      const parts = range.replace(/bytes=/, '').split('-');
+      const start = parseInt(parts[0], 10);
+      const end = parts[1] ? parseInt(parts[1], 10) : total - 1;
+      if (Number.isNaN(start) || Number.isNaN(end) || start >= total || end >= total || start > end) {
+        res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+        return;
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+      res.setHeader('Content-Length', String(end - start + 1));
+      res.setHeader('Content-Type', contentType);
+      fs.createReadStream(resolvedPath, { start, end }).pipe(res);
+      return;
+    }
+
+    res.setHeader('Content-Length', String(total));
+    res.setHeader('Content-Type', contentType);
+    fs.createReadStream(resolvedPath).pipe(res);
+  });
+
+  // ============================================================================
+  // Gemini AI Endpoints (Authenticated Server-Side Only)
+  // ============================================================================
+
+  // 1. Parse Natural Language / Hinglish / Voice transcript into structured Reminder
+  app.post('/api/ai/parse-reminder', express.json({ limit: '24kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    if (!ai) {
+      res.status(503).json({ error: 'Gemini AI key is not configured yet. Please check Settings > Secrets.' });
+      return;
+    }
+    const promptText = typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 800) : '';
+    const todayDate = typeof req.body?.todayDate === 'string' && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(req.body.todayDate)
+      ? req.body.todayDate
+      : new Date().toISOString().slice(0, 10);
+
+    if (!promptText) {
+      res.status(400).json({ error: 'Please enter or speak a reminder description.' });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Today's date is ${todayDate}. Parse this user request (which may be in English, Hindi, or Hinglish) into a structured reminder for Group Planner:\n"${promptText}"`,
+        config: {
+          systemInstruction:
+            'Extract reminder fields cleanly. Choose the closest category from: family, office, trip, medicine, insurance, school, daily, bills, errands. Use 24-hour HH:mm for reminderTime (default "09:00" if unspecified) and YYYY-MM-DD for startDate (resolve "today", "tomorrow", "kal", weekday names relative to todayDate). Include 2-5 concise actionable suggestedTasks when appropriate. Leave medicineDosage, policyNumber, premiumAmount empty strings unless relevant.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              description: { type: Type.STRING },
+              category: { type: Type.STRING },
+              startDate: { type: Type.STRING },
+              reminderTime: { type: Type.STRING },
+              scheduleType: { type: Type.STRING },
+              repeatDays: { type: Type.ARRAY, items: { type: Type.INTEGER } },
+              medicineDosage: { type: Type.STRING },
+              policyNumber: { type: Type.STRING },
+              premiumAmount: { type: Type.STRING },
+              suggestedTasks: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+          },
+        },
+      });
+      const parsed = JSON.parse((response.text || '{}').trim());
+      res.json({ ok: true, reminder: parsed });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to parse reminder with AI.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // 2. Transcribe Voice Note to Text (gemini-3.5-transcribe)
+  app.post(
+    '/api/ai/transcribe',
+    express.raw({ type: '*/*', limit: '10mb' }),
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      if (!ai) {
+        res.status(503).json({ error: 'Gemini AI key is not configured yet. Please check Settings > Secrets.' });
+        return;
+      }
+      const rawMime = String(req.headers['x-mime-type'] || req.headers['content-type'] || 'audio/webm')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      if (!rawMime.startsWith('audio/')) {
+        res.status(400).json({ error: 'Please send a valid audio recording.' });
+        return;
+      }
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || buf.length === 0) {
+        res.status(400).json({ error: 'Audio recording is empty.' });
+        return;
+      }
+
+      try {
+        const response = await ai.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: rawMime,
+                  data: buf.toString('base64'),
+                },
+              },
+              {
+                text: 'Transcribe this spoken reminder accurately in English or Hindi/Hinglish. Return only the clean spoken text without extra commentary.',
+              },
+            ],
+          },
+        });
+        res.json({ ok: true, transcript: (response.text || '').trim() });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Voice transcription failed.';
+        res.status(502).json({ error: message });
+      }
+    },
+  );
+
+  // 3. Text-to-Speech Read-Aloud Briefing (gemini-3.8-flash-lite-tts via v1beta)
+  app.post('/api/ai/tts', express.json({ limit: '16kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    if (!ttsAi) {
+      res.status(503).json({ error: 'Gemini AI key is not configured yet. Please check Settings > Secrets.' });
+      return;
+    }
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 1200) : '';
+    const style = typeof req.body?.style === 'string' ? req.body.style.trim().slice(0, 120) : 'Warm, calm, clear assistant voice';
+    if (!text) {
+      res.status(400).json({ error: 'Text is required for read-aloud.' });
+      return;
+    }
+
+    try {
+      const response = await ttsAi.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text,
+                speechMetadata: {
+                  style,
+                },
+              },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: 'Kore' },
+            },
+          },
+        },
+      });
+      const audioBase64 = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (!audioBase64) {
+        res.status(502).json({ error: 'No audio returned from speech model.' });
+        return;
+      }
+      res.json({ ok: true, audioBase64, mimeType: 'audio/wav' });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Speech synthesis failed.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // 4. Smart Checklist, Itinerary, Policy Follow-Up & Message Draft Generator
+  app.post('/api/ai/generate-plan', express.json({ limit: '24kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    if (!ai) {
+      res.status(503).json({ error: 'Gemini AI key is not configured yet. Please check Settings > Secrets.' });
+      return;
+    }
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : '';
+    const category = typeof req.body?.category === 'string' ? req.body.category.trim().slice(0, 40) : 'family';
+    const description = typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 600) : '';
+    if (!title) {
+      res.status(400).json({ error: 'Reminder title is required.' });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Category: ${category}\nTitle: ${title}\nNotes: ${description || 'None'}\nGenerate 4 to 6 practical checklist tasks tailored to this domain (e.g. medicine refills/precautions, insurance KYC/follow-up, trip packing/bookings, school prep, office deliverables, or family prep), plus 1 short polite shareable message draft for WhatsApp/Email and 2 helpful tips.`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              tasks: { type: Type.ARRAY, items: { type: Type.STRING } },
+              followUpDraft: { type: Type.STRING },
+              tips: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+          },
+        },
+      });
+      const plan = JSON.parse((response.text || '{}').trim());
+      res.json({ ok: true, plan });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to generate smart plan.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // 5. Group Planner AI Assistant & Daily Digest
+  app.post('/api/ai/assistant', express.json({ limit: '48kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    if (!ai) {
+      res.status(503).json({ error: 'Gemini AI key is not configured yet. Please check Settings > Secrets.' });
+      return;
+    }
+    const question = typeof req.body?.question === 'string' ? req.body.question.trim().slice(0, 1000) : '';
+    const contextSummary = typeof req.body?.contextSummary === 'string' ? req.body.contextSummary.trim().slice(0, 6000) : '';
+    if (!question) {
+      res.status(400).json({ error: 'Please ask a question.' });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `User's current Group Planner schedule & context:\n${contextSummary || 'No reminders yet.'}\n\nUser question: ${question}`,
+        config: {
+          systemInstruction:
+            'You are the built-in assistant for Group Planner - Shared To Do Reminders. Help with family events, office tasks, travel trips, daily medicine schedules, insurance policy follow-ups, and school reminders. Reply concisely, warmly, and practically in the user’s language (English, Hindi, or Hinglish). Never invent reminders that are not in the provided context.',
+        },
+      });
+      res.json({ ok: true, answer: (response.text || '').trim() });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Assistant request failed.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // Vite dev middleware or production static assets
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: {
+          server,
+        },
+        allowedHosts: true,
+        watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  const port = Number(process.env.PORT) || 3000;
+  server.listen(port, '0.0.0.0', () => {
+    console.log(`Group Planner server listening on http://0.0.0.0:${port}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start Group Planner server:', err);
+  process.exit(1);
+});

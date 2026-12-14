@@ -1,0 +1,159 @@
+@import "tailwindcss";
+
+@layer base {
+  :root,
+  [data-theme="sage"] {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-body: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    --gp-bg: #F6F8F6;
+    --gp-surface: #FFFFFF;
+    --gp-surface-alt: #EFF4F0;
+    --gp-border: #DDE5DF;
+    --gp-text: #1A2421;
+    --gp-text-muted: #556861;
+    --gp-accent: #2D6A5E;
+    --gp-accent-hover: #24574D;
+    --gp-accent-soft: #E8F1EC;
+    --gp-accent-text: #1F4E45;
+  }
+
+  [data-theme="sand"] {
+    --gp-bg: #F8F5F0;
+    --gp-surface: #FFFDF9;
+    --gp-surface-alt: #F1ECE3;
+    --gp-border: #E4DDD0;
+    --gp-text: #27221B;
+    --gp-text-muted: #6A5F52;
+    --gp-accent: #8C5A3C;
+    --gp-accent-hover: #73482F;
+    --gp-accent-soft: #F3E8DE;
+    --gp-accent-text: #633D26;
+  }
+
+  [data-theme="evening"] {
+    --gp-bg: #121917;
+    --gp-surface: #1B2522;
+    --gp-surface-alt: #222F2B;
+    --gp-border: #2D3D38;
+    --gp-text: #EDF2EF;
+    --gp-text-muted: #A6B8B1;
+    --gp-accent: #4BA391;
+    --gp-accent-hover: #3D8C7C;
+    --gp-accent-soft: #1F3832;
+    --gp-accent-text: #9AE0D0;
+  }
+
+  body {
+    font-family: var(--font-body);
+    background-color: var(--gp-bg);
+    color: var(--gp-text);
+    line-height: 1.55;
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .font-mono-nums {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.gp-bg {
+  background-color: var(--gp-bg);
+}
+.gp-surface {
+  background-color: var(--gp-surface);
+  border-color: var(--gp-border);
+}
+.gp-surface-alt {
+  background-color: var(--gp-surface-alt);
+  border-color: var(--gp-border);
+}
+.gp-text {
+  color: var(--gp-text);
+}
+.gp-muted {
+  color: var(--gp-text-muted);
+}
+.gp-accent-bg {
+  background-color: var(--gp-accent);
+}
+.gp-accent-bg:hover {
+  background-color: var(--gp-accent-hover);
+}
+.gp-accent-soft {
+  background-color: var(--gp-accent-soft);
+  color: var(--gp-accent-text);
+}
+
+[data-theme="evening"] header,
+[data-theme="evening"] nav.md\:hidden,
+[data-theme="evening"] .bg-white,
+[data-theme="evening"] .bg-white\/95 {
+  background-color: var(--gp-surface) !important;
+  color: var(--gp-text) !important;
+}
+[data-theme="evening"] .bg-\[\#F6F8F6\],
+[data-theme="evening"] .bg-\[\#FAFBFA\],
+[data-theme="evening"] .bg-\[\#EFF4F0\] {
+  background-color: var(--gp-surface-alt) !important;
+}
+[data-theme="evening"] .border-\[\#DDE5DF\],
+[data-theme="evening"] .border-\[\#CED9D2\],
+[data-theme="evening"] .border-\[\#EAEFEA\],
+[data-theme="evening"] .border-\[\#E1E9E3\] {
+  border-color: var(--gp-border) !important;
+}
+[data-theme="evening"] .text-\[\#1A2421\],
+[data-theme="evening"] .text-\[\#3C4E48\] {
+  color: var(--gp-text) !important;
+}
+[data-theme="evening"] .text-\[\#4F625B\],
+[data-theme="evening"] .text-\[\#6B7D76\],
+[data-theme="evening"] .text-\[\#8A9B94\] {
+  color: var(--gp-text-muted) !important;
+}
+[data-theme="evening"] input,
+[data-theme="evening"] select,
+[data-theme="evening"] textarea {
+  background-color: #16201D !important;
+  color: var(--gp-text) !important;
+  border-color: var(--gp-border) !important;
+}
+
+[data-theme="sand"] .bg-\[\#F6F8F6\] {
+  background-color: var(--gp-bg) !important;
+}
+[data-theme="sand"] .bg-\[\#EFF4F0\] {
+  background-color: var(--gp-surface-alt) !important;
+}
+[data-theme="sand"] .bg-\[\#2D6A5E\] {
+  background-color: var(--gp-accent) !important;
+}
+[data-theme="sand"] .text-\[\#2D6A5E\] {
+  color: var(--gp-accent) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  header, nav, button {
+    display: none !important;
+  }
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}

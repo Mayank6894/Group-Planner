@@ -1,0 +1,621 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Event Membership & Role Helpers (Master Gate)
+    function eventDoc(eventId) {
+      return get(/databases/$(database)/documents/events/$(eventId)).data;
+    }
+    function isEventMember(eventId) {
+      return isSignedIn() && (
+        request.auth.uid == eventDoc(eventId).ownerId ||
+        request.auth.uid in eventDoc(eventId).participantIds
+      );
+    }
+    function hasParticipantRecord(eventId) {
+      return exists(/databases/$(database)/documents/events/$(eventId)/participants/$(request.auth.uid));
+    }
+    function participantRecord(eventId) {
+      return get(/databases/$(database)/documents/events/$(eventId)/participants/$(request.auth.uid)).data;
+    }
+    function isEventOrganizer(eventId) {
+      return isSignedIn() && eventDoc(eventId).ownerId == request.auth.uid;
+    }
+    function canEditEvent(eventId) {
+      return isEventOrganizer(eventId) || (
+        isEventMember(eventId) && hasParticipantRecord(eventId) && participantRecord(eventId).canEditEvent == true
+      );
+    }
+    function canAssignTasks(eventId) {
+      return isEventOrganizer(eventId) || (
+        isEventMember(eventId) && hasParticipantRecord(eventId) && participantRecord(eventId).canAssignTasks == true
+      );
+    }
+    function canSplitExpenses(eventId) {
+      return isEventOrganizer(eventId) || (
+        isEventMember(eventId) && hasParticipantRecord(eventId) && participantRecord(eventId).canSplitExpenses == true
+      );
+    }
+    function canUploadMedia(eventId) {
+      return isEventOrganizer(eventId) || (
+        isEventMember(eventId) && hasParticipantRecord(eventId) && participantRecord(eventId).canUploadMedia == true
+      );
+    }
+    function isNonViewerMember(eventId) {
+      return isEventOrganizer(eventId) || (
+        isEventMember(eventId) && (
+          !hasParticipantRecord(eventId) || participantRecord(eventId).role != 'viewer'
+        )
+      );
+    }
+
+    // 3. Entity Validation Blueprints (Anti-Update-Gap)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+        'uid', 'fullName', 'email', 'mobileNumber', 'gender',
+        'otpVerified', 'notificationsEnabled', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'fullName', 'email', 'mobileNumber', 'gender',
+        'otpVerified', 'notificationsEnabled', 'preferredTheme', 'upiId',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.uid == request.auth.uid
+      && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+      && data.mobileNumber is string && data.mobileNumber.size() >= 6 && data.mobileNumber.size() <= 24
+      && data.gender in ['female', 'male', 'non-binary', 'prefer-not-to-say']
+      && data.otpVerified is bool
+      && data.notificationsEnabled is bool
+      && (!('preferredTheme' in data) || data.preferredTheme in ['sage', 'sand', 'evening'])
+      && (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPublicCard(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'updatedAt'])
+      && data.keys().hasOnly(['uid', 'displayName', 'updatedAt'])
+      && isValidId(data.uid)
+      && data.uid == request.auth.uid
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+        'id', 'eventId', 'senderUid', 'senderName', 'title', 'message', 'kind', 'read', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'eventId', 'senderUid', 'senderName', 'title', 'message', 'kind', 'read', 'createdAt'
+      ])
+      && isValidId(data.id)
+      && isValidId(data.eventId)
+      && isValidId(data.senderUid)
+      && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+      && data.message is string && data.message.size() >= 1 && data.message.size() <= 300
+      && data.kind in ['reminder', 'invite', 'task', 'expense', 'media', 'nudge', 'medicine']
+      && data.read is bool
+      && data.createdAt is timestamp;
+    }
+
+    function isValidGroupEvent(data) {
+      return data.keys().hasAll([
+        'title', 'description', 'category', 'ownerId', 'ownerName', 'participantIds',
+        'startDate', 'reminderTime', 'scheduleType', 'repeatDays', 'notifyBeforeMinutes',
+        'snoozeDefaultMinutes', 'soundEnabled', 'status', 'snoozedUntil', 'lastCompletedDate',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'title', 'description', 'category', 'ownerId', 'ownerName', 'participantIds',
+        'startDate', 'reminderTime', 'scheduleType', 'repeatDays', 'notifyBeforeMinutes',
+        'snoozeDefaultMinutes', 'soundEnabled', 'status', 'snoozedUntil', 'lastCompletedDate',
+        'completedDates', 'medicineDosage', 'policyNumber', 'premiumAmount', 'clientContact',
+        'googleCalendarEventId', 'googleDriveFileUrl',
+        'createdAt', 'updatedAt'
+      ])
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+      && data.description is string && data.description.size() <= 1000
+      && data.category in ['family', 'office', 'trip', 'medicine', 'insurance', 'school', 'daily', 'bills', 'errands']
+      && isValidId(data.ownerId)
+      && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
+      && data.participantIds is list
+      && data.participantIds.size() >= 1
+      && data.participantIds.size() <= 25
+      && data.participantIds[0] is string
+      && data.startDate is string && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+      && data.reminderTime is string && data.reminderTime.matches('^[0-2][0-9]:[0-5][0-9]$')
+      && data.scheduleType in ['once', 'daily', 'weekly']
+      && data.repeatDays is list && data.repeatDays.size() <= 7
+      && (data.repeatDays.size() == 0 || (data.repeatDays[0] is int && data.repeatDays[0] >= 0 && data.repeatDays[0] <= 6))
+      && data.notifyBeforeMinutes in [0, 5, 15, 30, 60]
+      && data.snoozeDefaultMinutes in [5, 10, 15, 30, 60]
+      && data.soundEnabled is bool
+      && data.status in ['active', 'completed', 'archived']
+      && data.snoozedUntil is string && data.snoozedUntil.size() <= 40
+      && data.lastCompletedDate is string && data.lastCompletedDate.size() <= 10
+      && (!('completedDates' in data) || (data.completedDates is list && data.completedDates.size() <= 60))
+      && (!('medicineDosage' in data) || (data.medicineDosage is string && data.medicineDosage.size() <= 120))
+      && (!('policyNumber' in data) || (data.policyNumber is string && data.policyNumber.size() <= 80))
+      && (!('premiumAmount' in data) || (data.premiumAmount is string && data.premiumAmount.size() <= 40))
+      && (!('clientContact' in data) || (data.clientContact is string && data.clientContact.size() <= 80))
+      && (!('googleCalendarEventId' in data) || (data.googleCalendarEventId is string && data.googleCalendarEventId.size() <= 200))
+      && (!('googleDriveFileUrl' in data) || (data.googleDriveFileUrl is string && data.googleDriveFileUrl.size() <= 300))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidParticipant(data) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'role', 'inviteCode', 'canEditEvent', 'canAssignTasks',
+        'canSplitExpenses', 'canUploadMedia', 'joinedAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'displayName', 'role', 'inviteCode', 'canEditEvent', 'canAssignTasks',
+        'canSplitExpenses', 'canUploadMedia', 'joinedAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+      && data.role in ['organizer', 'cohost', 'participant', 'viewer']
+      && data.inviteCode is string && data.inviteCode.size() <= 64
+      && data.canEditEvent is bool
+      && data.canAssignTasks is bool
+      && data.canSplitExpenses is bool
+      && data.canUploadMedia is bool
+      && data.joinedAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll([
+        'title', 'assigneeUid', 'assigneeName', 'dueTime', 'completed',
+        'completedByUid', 'createdByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'title', 'assigneeUid', 'assigneeName', 'dueTime', 'completed',
+        'completedByUid', 'createdByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+      && data.assigneeUid is string && data.assigneeUid.size() <= 128
+      && data.assigneeName is string && data.assigneeName.size() >= 1 && data.assigneeName.size() <= 80
+      && data.dueTime is string && data.dueTime.size() <= 32
+      && data.completed is bool
+      && data.completedByUid is string && data.completedByUid.size() <= 128
+      && isValidId(data.createdByUid)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll([
+        'title', 'amount', 'currency', 'paidByUid', 'paidByName',
+        'splitAmongUids', 'settledUids', 'createdByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'title', 'amount', 'currency', 'paidByUid', 'paidByName', 'payeeUpiId',
+        'splitAmongUids', 'settledUids', 'createdByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+      && data.amount is number && data.amount > 0 && data.amount <= 1000000
+      && data.currency in ['USD', 'INR', 'EUR', 'GBP']
+      && isValidId(data.paidByUid)
+      && data.paidByName is string && data.paidByName.size() >= 1 && data.paidByName.size() <= 80
+      && (!('payeeUpiId' in data) || (data.payeeUpiId is string && data.payeeUpiId.size() <= 100))
+      && data.splitAmongUids is list && data.splitAmongUids.size() >= 1 && data.splitAmongUids.size() <= 25
+      && data.splitAmongUids[0] is string
+      && data.settledUids is list && data.settledUids.size() <= 25
+      && (data.settledUids.size() == 0 || data.settledUids[0] is string)
+      && isValidId(data.createdByUid)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMedia(data) {
+      return data.keys().hasAll([
+        'kind', 'fileName', 'mimeType', 'url', 'caption',
+        'sizeBytes', 'uploadedByUid', 'uploadedByName', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'kind', 'fileName', 'mimeType', 'url', 'caption',
+        'sizeBytes', 'uploadedByUid', 'uploadedByName', 'createdAt'
+      ])
+      && data.kind in ['photo', 'video', 'audio']
+      && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160
+      && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 80
+      && data.url is string && data.url.size() >= 1 && data.url.size() <= 300
+      && data.url.matches('^/api/media/[a-zA-Z0-9_\\-]+\\.[a-zA-Z0-9]+$')
+      && data.caption is string && data.caption.size() <= 240
+      && data.sizeBytes is number && data.sizeBytes > 0 && data.sizeBytes <= 20971520
+      && isValidId(data.uploadedByUid)
+      && data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 80
+      && data.createdAt is timestamp;
+    }
+
+    function isValidEventLog(data) {
+      return data.keys().hasAll([
+        'kind', 'note', 'loggedDate', 'actorUid', 'actorName', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'kind', 'note', 'loggedDate', 'actorUid', 'actorName', 'createdAt'
+      ])
+      && data.kind in ['taken', 'skipped', 'followup', 'note']
+      && data.note is string && data.note.size() <= 240
+      && data.loggedDate is string && data.loggedDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+      && isValidId(data.actorUid)
+      && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80
+      && data.createdAt is timestamp;
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll([
+        'eventId', 'eventTitle', 'inviterId', 'inviterName', 'inviteeName',
+        'inviteePhoneMasked', 'assignedRole', 'canEditEvent', 'canAssignTasks',
+        'canSplitExpenses', 'canUploadMedia', 'status', 'acceptedByUid',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'eventId', 'eventTitle', 'inviterId', 'inviterName', 'inviteeName',
+        'inviteePhoneMasked', 'assignedRole', 'canEditEvent', 'canAssignTasks',
+        'canSplitExpenses', 'canUploadMedia', 'status', 'acceptedByUid',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.eventId)
+      && data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 120
+      && isValidId(data.inviterId)
+      && data.inviterName is string && data.inviterName.size() >= 1 && data.inviterName.size() <= 80
+      && data.inviteeName is string && data.inviteeName.size() >= 1 && data.inviteeName.size() <= 80
+      && data.inviteePhoneMasked is string && data.inviteePhoneMasked.size() >= 2 && data.inviteePhoneMasked.size() <= 24
+      && data.assignedRole in ['cohost', 'participant', 'viewer']
+      && data.canEditEvent is bool
+      && data.canAssignTasks is bool
+      && data.canSplitExpenses is bool
+      && data.canUploadMedia is bool
+      && data.status in ['pending', 'accepted', 'revoked']
+      && data.acceptedByUid is string && data.acceptedByUid.size() <= 128
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // 4. Collection Rules
+
+    // Private User Profiles (Strict PII Isolation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'email', 'mobileNumber', 'gender', 'otpVerified',
+          'notificationsEnabled', 'preferredTheme', 'upiId', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      // User Notifications
+      match /notifications/{notificationId} {
+        allow get: if isValidId(userId) && isValidId(notificationId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(notificationId) && isVerifiedUser()
+          && isValidNotification(incoming())
+          && incoming().id == notificationId
+          && incoming().senderUid == request.auth.uid
+          && incoming().read == false
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/events/$(incoming().eventId))
+          && request.auth.uid in eventDoc(incoming().eventId).participantIds
+          && userId in eventDoc(incoming().eventId).participantIds;
+        allow update: if isValidId(userId) && isValidId(notificationId) && isOwner(userId)
+          && isValidNotification(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+          && incoming().read is bool;
+        allow delete: if isValidId(userId) && isValidId(notificationId) && isOwner(userId);
+      }
+    }
+
+    // Minimal Public Cards (no PII)
+    match /userPublic/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
+        && isValidUserPublicCard(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
+        && isValidUserPublicCard(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Invites Collection
+    match /invites/{inviteCode} {
+      allow get: if isValidId(inviteCode) && isSignedIn();
+      allow list: if isSignedIn() && (
+        existing().inviterId == request.auth.uid ||
+        existing().acceptedByUid == request.auth.uid
+      );
+      allow create: if isValidId(inviteCode) && isVerifiedUser()
+        && isValidInvite(incoming())
+        && incoming().inviterId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().acceptedByUid == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/events/$(incoming().eventId))
+        && canEditEvent(incoming().eventId);
+      allow update: if isValidId(inviteCode) && isVerifiedUser()
+        && isValidInvite(incoming())
+        && existing().status == 'pending'
+        && incoming().eventId == existing().eventId
+        && incoming().inviterId == existing().inviterId
+        && incoming().assignedRole == existing().assignedRole
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().status == 'accepted'
+            && incoming().acceptedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/events/$(existing().eventId)/participants/$(request.auth.uid))
+          )
+          ||
+          (
+            incoming().status == 'revoked'
+            && canEditEvent(existing().eventId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(inviteCode) && isSignedIn() && existing().inviterId == request.auth.uid;
+    }
+
+    // Group Events & Subcollections
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        request.auth.uid in existing().participantIds
+      );
+      allow list: if isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        request.auth.uid in existing().participantIds
+      );
+      allow create: if isValidId(eventId) && isVerifiedUser()
+        && isValidGroupEvent(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().participantIds.size() == 1
+        && incoming().participantIds[0] == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/events/$(eventId)/participants/$(request.auth.uid));
+
+      allow update: if isValidId(eventId) && isVerifiedUser()
+        && isValidGroupEvent(incoming())
+        && existing().status != 'archived'
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Organizer / Co-Host full event schedule & metadata update
+          (
+            canEditEvent(eventId)
+            && incoming().participantIds == existing().participantIds
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'category', 'startDate', 'reminderTime',
+              'scheduleType', 'repeatDays', 'notifyBeforeMinutes', 'snoozeDefaultMinutes',
+              'soundEnabled', 'status', 'snoozedUntil', 'lastCompletedDate', 'completedDates',
+              'medicineDosage', 'policyNumber', 'premiumAmount', 'clientContact',
+              'googleCalendarEventId', 'googleDriveFileUrl', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 2: Any non-viewer member snoozing, linking Calendar/Drive, or marking today's checkoff
+          (
+            isNonViewerMember(eventId)
+            && incoming().participantIds == existing().participantIds
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'snoozedUntil', 'lastCompletedDate', 'completedDates',
+              'googleCalendarEventId', 'googleDriveFileUrl', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 3: Invited user joining event via valid pending invite atomically
+          (
+            !(request.auth.uid in existing().participantIds)
+            && request.auth.uid in incoming().participantIds
+            && incoming().participantIds.hasAll(existing().participantIds)
+            && incoming().participantIds.size() == existing().participantIds.size() + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['participantIds', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/events/$(eventId)/participants/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/events/$(eventId)/participants/$(request.auth.uid)).data.inviteCode != ''
+            && get(/databases/$(database)/documents/invites/$(getAfter(/databases/$(database)/documents/events/$(eventId)/participants/$(request.auth.uid)).data.inviteCode)).data.eventId == eventId
+            && get(/databases/$(database)/documents/invites/$(getAfter(/databases/$(database)/documents/events/$(eventId)/participants/$(request.auth.uid)).data.inviteCode)).data.status == 'pending'
+            && getAfter(/databases/$(database)/documents/invites/$(getAfter(/databases/$(database)/documents/events/$(eventId)/participants/$(request.auth.uid)).data.inviteCode)).data.status == 'accepted'
+          )
+          ||
+          // Action 4: Organizer removing a participant
+          (
+            isEventOrganizer(eventId)
+            && existing().ownerId in incoming().participantIds
+            && existing().participantIds.hasAll(incoming().participantIds)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['participantIds', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(eventId) && isEventOrganizer(eventId);
+
+      // Subcollection: Participants
+      match /participants/{participantId} {
+        allow get: if isValidId(eventId) && isValidId(participantId) && isEventMember(eventId);
+        allow list: if isValidId(eventId) && isEventMember(eventId);
+        allow create: if isValidId(eventId) && isValidId(participantId) && isVerifiedUser()
+          && isValidParticipant(incoming())
+          && incoming().uid == participantId
+          && incoming().uid == request.auth.uid
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (
+              incoming().role == 'organizer'
+              && incoming().inviteCode == ''
+              && incoming().canEditEvent == true
+              && incoming().canAssignTasks == true
+              && incoming().canSplitExpenses == true
+              && incoming().canUploadMedia == true
+              && getAfter(/databases/$(database)/documents/events/$(eventId)).data.ownerId == request.auth.uid
+            )
+            ||
+            (
+              incoming().inviteCode != ''
+              && exists(/databases/$(database)/documents/invites/$(incoming().inviteCode))
+              && get(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.eventId == eventId
+              && get(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.status == 'pending'
+              && getAfter(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.status == 'accepted'
+              && getAfter(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.acceptedByUid == request.auth.uid
+              && incoming().role == get(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.assignedRole
+              && incoming().canEditEvent == get(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.canEditEvent
+              && incoming().canAssignTasks == get(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.canAssignTasks
+              && incoming().canSplitExpenses == get(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.canSplitExpenses
+              && incoming().canUploadMedia == get(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.canUploadMedia
+            )
+          );
+        allow update: if isValidId(eventId) && isValidId(participantId) && isVerifiedUser()
+          && isValidParticipant(incoming())
+          && isEventOrganizer(eventId)
+          && participantId != eventDoc(eventId).ownerId
+          && incoming().uid == existing().uid
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'role', 'canEditEvent', 'canAssignTasks', 'canSplitExpenses', 'canUploadMedia', 'updatedAt'
+          ]);
+        allow delete: if isValidId(eventId) && isValidId(participantId) && (
+          isEventOrganizer(eventId) || isOwner(participantId)
+        ) && participantId != eventDoc(eventId).ownerId;
+      }
+
+      // Subcollection: Tasks
+      match /tasks/{taskId} {
+        allow get: if isValidId(eventId) && isValidId(taskId) && isEventMember(eventId);
+        allow list: if isValidId(eventId) && isEventMember(eventId);
+        allow create: if isValidId(eventId) && isValidId(taskId) && isVerifiedUser()
+          && isValidTask(incoming())
+          && canAssignTasks(eventId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(eventId) && isValidId(taskId) && isVerifiedUser()
+          && isValidTask(incoming())
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              canAssignTasks(eventId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'assigneeUid', 'assigneeName', 'dueTime', 'completed', 'completedByUid', 'updatedAt'
+              ])
+            )
+            ||
+            (
+              isNonViewerMember(eventId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'completedByUid', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(eventId) && isValidId(taskId) && canAssignTasks(eventId);
+      }
+
+      // Subcollection: Expenses
+      match /expenses/{expenseId} {
+        allow get: if isValidId(eventId) && isValidId(expenseId) && isEventMember(eventId);
+        allow list: if isValidId(eventId) && isEventMember(eventId);
+        allow create: if isValidId(eventId) && isValidId(expenseId) && isVerifiedUser()
+          && isValidExpense(incoming())
+          && canSplitExpenses(eventId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(eventId) && isValidId(expenseId) && isVerifiedUser()
+          && isValidExpense(incoming())
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              canSplitExpenses(eventId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'amount', 'currency', 'paidByUid', 'paidByName', 'payeeUpiId', 'splitAmongUids', 'settledUids', 'updatedAt'
+              ])
+            )
+            ||
+            (
+              isNonViewerMember(eventId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['settledUids', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(eventId) && isValidId(expenseId) && (
+          isEventOrganizer(eventId) || existing().createdByUid == request.auth.uid
+        );
+      }
+
+      // Subcollection: Media Attachments
+      match /media/{mediaId} {
+        allow get: if isValidId(eventId) && isValidId(mediaId) && isEventMember(eventId);
+        allow list: if isValidId(eventId) && isEventMember(eventId);
+        allow create: if isValidId(eventId) && isValidId(mediaId) && isVerifiedUser()
+          && isValidMedia(incoming())
+          && canUploadMedia(eventId)
+          && incoming().uploadedByUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(eventId) && isValidId(mediaId) && (
+          isEventOrganizer(eventId) || existing().uploadedByUid == request.auth.uid
+        );
+      }
+
+      // Subcollection: Domain & Medicine Logs
+      match /logs/{logId} {
+        allow get: if isValidId(eventId) && isValidId(logId) && isEventMember(eventId);
+        allow list: if isValidId(eventId) && isEventMember(eventId);
+        allow create: if isValidId(eventId) && isValidId(logId) && isVerifiedUser()
+          && isValidEventLog(incoming())
+          && isNonViewerMember(eventId)
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(eventId) && isValidId(logId) && (
+          isEventOrganizer(eventId) || existing().actorUid == request.auth.uid
+        );
+      }
+    }
+  }
+}
