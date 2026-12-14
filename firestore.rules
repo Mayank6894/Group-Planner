@@ -20,7 +20,7 @@ service cloud.firestore {
       return request.auth != null;
     }
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.phone_verified == true;
     }
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
@@ -90,7 +90,8 @@ service cloud.firestore {
       && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
       && data.mobileNumber is string && data.mobileNumber.size() >= 6 && data.mobileNumber.size() <= 24
       && data.gender in ['female', 'male', 'non-binary', 'prefer-not-to-say']
-      && data.otpVerified is bool
+      && data.otpVerified == true
+      && request.auth.token.phone_verified == true
       && data.notificationsEnabled is bool
       && (!('preferredTheme' in data) || data.preferredTheme in ['sage', 'sand', 'evening'])
       && (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100))
@@ -424,6 +425,7 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && (incoming().status != 'archived' || isEventOrganizer(eventId))
         && (
           // Action 1: Organizer / Co-Host full event schedule & metadata update
           (
@@ -443,7 +445,7 @@ service cloud.firestore {
             isNonViewerMember(eventId)
             && incoming().participantIds == existing().participantIds
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'snoozedUntil', 'lastCompletedDate', 'completedDates',
+              'snoozedUntil', 'lastCompletedDate', 'completedDates',
               'googleCalendarEventId', 'googleDriveFileUrl', 'updatedAt'
             ])
           )
