@@ -329,37 +329,40 @@ async function startServer() {
   });
 
   // Real-time push notification relay over WebSockets
-  app.post('/api/notify', express.json({ limit: '32kb' }), requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
-    const targetUids = Array.isArray(req.body?.targetUids) ? req.body.targetUids.slice(0, 25) : [];
-    const eventId = typeof req.body?.eventId === 'string' ? req.body.eventId.slice(0, 128) : '';
-    const title = typeof req.body?.title === 'string' ? req.body.title.slice(0, 120) : 'Group Planner Reminder';
-    const body = typeof req.body?.body === 'string' ? req.body.body.slice(0, 300) : '';
-    const kind = typeof req.body?.kind === 'string' ? req.body.kind.slice(0, 32) : 'reminder';
-
-    const payload = JSON.stringify({
-      type: 'push_notification',
-      eventId,
-      title,
-      body,
-      kind,
-      senderUid: req.authUid,
-      timestamp: Date.now(),
-    });
-
-    let delivered = 0;
-    for (const targetUid of targetUids) {
-      if (typeof targetUid !== 'string') continue;
-      const sockets = clientsByUid.get(targetUid);
-      if (!sockets) continue;
-      for (const client of sockets) {
-        if (client.readyState === WebSocket.OPEN) {
-          client.send(payload);
-          delivered += 1;
-        }
-      }
+  app.post('/api/notify', express.json({ limit: '32kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const eventId = typeof req.body?.eventId === 'string' ? req.body.eventId : '';
+    const requestedTargets = Array.isArray(req.body?.targetUids) ? req.body.targetUids : [];
+    if (!adminDb || !/^[a-zA-Z0-9_-]{1,128}$/.test(eventId) || requestedTargets.length > 25) {
+      res.status(400).json({ error: 'Invalid event or recipient list.' }); return;
     }
-
-    res.json({ ok: true, delivered });
+    try {
+      const eventSnap = await adminDb.collection('events').doc(eventId).get();
+      const event = eventSnap.data();
+      const memberIds = Array.isArray(event?.participantIds) ? event!.participantIds : [];
+      if (!eventSnap.exists || !memberIds.includes(req.authUid)) {
+        res.status(403).json({ error: 'You are not a participant in this event.' }); return;
+      }
+      const targetUids = [...new Set(requestedTargets.filter((uid): uid is string =>
+        typeof uid === 'string' && uid !== req.authUid && memberIds.includes(uid)
+      ))];
+      if (targetUids.length !== requestedTargets.length) {
+        res.status(403).json({ error: 'One or more recipients are not members of this event.' }); return;
+      }
+      const title = typeof req.body?.title === 'string' ? req.body.title.slice(0, 120) : 'Group Planner Reminder';
+      const body = typeof req.body?.body === 'string' ? req.body.body.slice(0, 300) : '';
+      const kind = typeof req.body?.kind === 'string' ? req.body.kind.slice(0, 32) : 'reminder';
+      const payload = JSON.stringify({ type: 'push_notification', eventId, title, body, kind, senderUid: req.authUid, timestamp: Date.now() });
+      let delivered = 0;
+      for (const targetUid of targetUids) {
+        const sockets = clientsByUid.get(targetUid);
+        if (!sockets) continue;
+        for (const client of sockets) if (client.readyState === WebSocket.OPEN) { client.send(payload); delivered += 1; }
+      }
+      res.json({ ok: true, delivered });
+    } catch (error) {
+      console.error('Notification relay failed:', error);
+      res.status(503).json({ error: 'Notification service is temporarily unavailable.' });
+    }
   });
 
   // Shared Media Upload (Photo, Short Video, Audio)
