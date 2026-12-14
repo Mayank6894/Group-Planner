@@ -118,6 +118,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
   const [logs, setLogs] = useState<EventLog[]>([]);
   const [expenses, setExpenses] = useState<EventExpense[]>([]);
   const [mediaItems, setMediaItems] = useState<EventMedia[]>([]);
+  const [mediaSources, setMediaSources] = useState<Record<string, string>>({});
   const [invites, setInvites] = useState<EventInvite[]>([]);
 
   // Feedback / Toast
@@ -753,6 +754,33 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
     return lines;
   }, [expenses, participants]);
 
+  useEffect(() => {
+    let cancelled = false;
+    const objectUrls: string[] = [];
+    const loadPrivateMedia = async () => {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) return;
+      const entries = await Promise.all(mediaItems.map(async (item) => {
+        try {
+          const response = await fetch(item.url, { headers: { Authorization: `Bearer ${token}` } });
+          if (!response.ok) return [item.id, ''] as const;
+          const objectUrl = URL.createObjectURL(await response.blob());
+          objectUrls.push(objectUrl);
+          return [item.id, objectUrl] as const;
+        } catch {
+          return [item.id, ''] as const;
+        }
+      }));
+      if (!cancelled) setMediaSources(Object.fromEntries(entries));
+      else objectUrls.forEach((url) => URL.revokeObjectURL(url));
+    };
+    void loadPrivateMedia();
+    return () => {
+      cancelled = true;
+      objectUrls.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [mediaItems]);
+
   // Media upload handlers
   const uploadBlob = async (blob: Blob, fileName: string, mimeType: string) => {
     if (!canUploadMedia) return;
@@ -772,6 +800,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
         headers: {
           Authorization: `Bearer ${token}`,
           'x-mime-type': mimeType,
+          'x-event-id': event.id,
           'Content-Type': mimeType,
         },
         body: blob,
@@ -1910,7 +1939,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
                   {item.kind === 'photo' && (
                     <div className="aspect-[4/3] bg-[#EFF4F0] overflow-hidden">
                       <img
-                        src={item.url}
+                        src={mediaSources[item.id] || undefined}
                         alt={item.caption || item.fileName}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
