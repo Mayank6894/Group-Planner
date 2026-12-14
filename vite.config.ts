@@ -67,15 +67,6 @@ export default defineConfig(() => {
                 cacheableResponse: { statuses: [0, 200] },
               },
             },
-            {
-              urlPattern: /\/api\/media\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'group-planner-shared-media-cache',
-                expiration: { maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 * 30 },
-                cacheableResponse: { statuses: [0, 200] },
-              },
-            },
           ],
         },
         devOptions: {
