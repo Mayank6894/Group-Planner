@@ -350,14 +350,14 @@ async function startServer() {
   // Real-time push notification relay over WebSockets
   app.post('/api/notify', express.json({ limit: '32kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     const eventId = typeof req.body?.eventId === 'string' ? req.body.eventId : '';
-    const requestedTargets = Array.isArray(req.body?.targetUids) ? req.body.targetUids : [];
+    const requestedTargets: unknown[] = Array.isArray(req.body?.targetUids) ? req.body.targetUids : [];
     if (!adminDb || !/^[a-zA-Z0-9_-]{1,128}$/.test(eventId) || requestedTargets.length > 25) {
       res.status(400).json({ error: 'Invalid event or recipient list.' }); return;
     }
     try {
       const eventSnap = await adminDb.collection('events').doc(eventId).get();
       const event = eventSnap.data();
-      const memberIds = Array.isArray(event?.participantIds) ? event!.participantIds : [];
+      const memberIds: string[] = Array.isArray(event?.participantIds) ? event!.participantIds.filter((id: unknown): id is string => typeof id === 'string') : [];
       if (!eventSnap.exists || !memberIds.includes(req.authUid)) {
         res.status(403).json({ error: 'You are not a participant in this event.' }); return;
       }
