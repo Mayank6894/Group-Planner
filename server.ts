@@ -358,7 +358,7 @@ async function startServer() {
       const eventSnap = await adminDb.collection('events').doc(eventId).get();
       const event = eventSnap.data();
       const memberIds: string[] = Array.isArray(event?.participantIds) ? event!.participantIds.filter((id: unknown): id is string => typeof id === 'string') : [];
-      if (!eventSnap.exists || !memberIds.includes(req.authUid)) {
+      if (!eventSnap.exists || !memberIds.includes(req.authUid!)) {
         res.status(403).json({ error: 'You are not a participant in this event.' }); return;
       }
       const targetUids = [...new Set(requestedTargets.filter((uid): uid is string =>
