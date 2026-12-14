@@ -53,7 +53,6 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
 
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
-  const [previewOtp, setPreviewOtp] = useState('');
   const [otpLoading, setOtpLoading] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const [resendSeconds, setResendSeconds] = useState(0);
@@ -103,12 +102,11 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
         },
         body: JSON.stringify({ mobileNumber: normalizedFullMobile }),
       });
-      const data = (await resp.json()) as { ok?: boolean; error?: string; previewOtp?: string };
+      const data = (await resp.json()) as { ok?: boolean; error?: string };
       if (!resp.ok || !data.ok) {
         setFormError(data.error || 'Could not send OTP.');
         return false;
       }
-      setPreviewOtp(data.previewOtp || '');
       setOtpDigits(['', '', '', '', '', '']);
       setResendSeconds(30);
       return true;
@@ -198,13 +196,14 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
           code: otpCode,
         }),
       });
-      const data = (await resp.json()) as { verified?: boolean; error?: string };
+      const data = (await resp.json()) as { verified?: boolean; error?: string; refreshToken?: boolean };
       if (!resp.ok || !data.verified) {
         setFormError(data.error || 'Incorrect OTP code. Please try again.');
         setOtpLoading(false);
         return;
       }
 
+      await firebaseUser.getIdToken(true);
       setSavingProfile(true);
       if (notificationsEnabled) {
         await requestNotificationPermission();
@@ -534,25 +533,6 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
                     <span className="font-mono-nums font-semibold text-[#1A2421]">{normalizedFullMobile}</span>.
                   </p>
                 </div>
-
-                {previewOtp && (
-                  <div className="rounded-2xl bg-[#E8F1EC] border border-[#C6DBD0] px-4 py-3 flex items-center justify-between gap-3">
-                    <div>
-                      <p className="text-[11px] text-[#3C5B52]">SMS Verification Code</p>
-                      <p className="font-mono-nums font-bold tracking-widest text-base text-[#1F4E45]">{previewOtp}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOtpDigits(previewOtp.split('').slice(0, 6));
-                        setFormError('');
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-white border border-[#C6DBD0] text-xs font-semibold text-[#2D6A5E] hover:bg-[#F6F8F6] cursor-pointer whitespace-nowrap"
-                    >
-                      Fill Code
-                    </button>
-                  </div>
-                )}
 
                 {/* 6-Digit OTP Box Input */}
                 <div className="flex items-center justify-between gap-2">
