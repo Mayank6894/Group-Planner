@@ -67,9 +67,7 @@ service cloud.firestore {
     }
     function isNonViewerMember(eventId) {
       return isEventOrganizer(eventId) || (
-        isEventMember(eventId) && (
-          !hasParticipantRecord(eventId) || participantRecord(eventId).role != 'viewer'
-        )
+        isEventMember(eventId) && hasParticipantRecord(eventId) && participantRecord(eventId).role != 'viewer'
       );
     }
 
