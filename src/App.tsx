@@ -433,6 +433,26 @@ export default function App() {
     }
   };
 
+  const handleTogglePushNotifications = async () => {
+    if (!profile) return;
+    const nextEnabled = !profile.notificationsEnabled;
+    if (nextEnabled) {
+      const granted = await ensureNotificationPermission(
+        'Enable push alerts for scheduled reminders, task due times and group updates.'
+      );
+      if (!granted) return;
+      setNotifPerm('granted');
+    }
+    try {
+      await updateDoc(doc(db, 'users', profile.uid), {
+        notificationsEnabled: nextEnabled,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Could not update notification preferences.');
+    }
+  };
+
   const handleChangeTheme = async (nextTheme: ThemeMode) => {
     setTheme(nextTheme);
     if (profile) {
@@ -702,22 +722,17 @@ export default function App() {
                       <span>Join with Invite Code</span>
                     </button>
 
-                    {notifPerm !== 'granted' && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          setShowAccountMenu(false);
-                          const granted = await ensureNotificationPermission(
-                            'Enable push alerts so you never miss scheduled reminders, daily medicine timings, or group nudges.'
-                          );
-                          if (granted) setNotifPerm('granted');
-                        }}
-                        className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer"
-                      >
-                        <Bell className="w-3.5 h-3.5 text-[#D98A3C]" />
-                        <span>Enable Push Alerts</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAccountMenu(false);
+                        void handleTogglePushNotifications();
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer"
+                    >
+                      <BellRing className="w-3.5 h-3.5 text-[#D98A3C]" />
+                      <span>{profile.notificationsEnabled ? 'Pause Push Alerts' : 'Enable Push Alerts'}</span>
+                    </button>
 
                     <button
                       type="button"
