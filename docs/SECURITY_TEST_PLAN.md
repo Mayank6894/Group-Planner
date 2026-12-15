@@ -6,7 +6,7 @@ Run these checks against a Firebase Emulator Suite project before production dep
 
 - Unauthenticated users cannot read or write profiles, events, tasks, expenses, media metadata or notifications.
 - A signed-in user without verified email and the server-issued `phone_verified` claim cannot create a profile or access verified-user writes.
-- A user cannot set `otpVerified: true` without the server-issued phone claim.
+- A user cannot set `otpVerified: true` without the server-issued phone claim, and the profile mobile number must exactly match the verified-mobile claim.
 - Legacy users without the phone claim are routed through re-verification; their original profile creation time, UPI ID and preferred theme are preserved.
 - Switching between Google accounts clears the in-memory Google Workspace access token from the previous account.
 - OTP send responses never include the OTP; invalid, expired, replayed and over-attempt codes are rejected.
