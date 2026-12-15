@@ -90,6 +90,7 @@ service cloud.firestore {
       && data.gender in ['female', 'male', 'non-binary', 'prefer-not-to-say']
       && data.otpVerified == true
       && request.auth.token.phone_verified == true
+      && request.auth.token.phone_number == data.mobileNumber
       && data.notificationsEnabled is bool
       && (!('preferredTheme' in data) || data.preferredTheme in ['sage', 'sand', 'evening'])
       && (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100))
