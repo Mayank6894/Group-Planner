@@ -1,7 +1,7 @@
 export interface ScheduledEventLike {
   startDate: string;
   reminderTime: string;
-  scheduleType: 'once' | 'daily' | 'weekly';
+  scheduleType: 'once' | 'daily' | 'weekly' | 'yearly';
   repeatDays: number[];
   notifyBeforeMinutes?: number;
   status: string;
@@ -58,7 +58,8 @@ function occursOn(event: ScheduledEventLike, date: string, weekday: number): boo
   if (event.status !== 'active' || date < event.startDate) return false;
   if (event.scheduleType === 'once') return event.startDate === date;
   if (event.scheduleType === 'daily') return true;
-  return event.scheduleType === 'weekly' && event.repeatDays.includes(weekday);
+  if (event.scheduleType === 'weekly') return event.repeatDays.includes(weekday);
+  return event.scheduleType === 'yearly' && event.startDate.slice(5) === date.slice(5);
 }
 
 /** Returns the occurrence date when an event reminder should fire in this minute. */
