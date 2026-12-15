@@ -548,6 +548,8 @@ service cloud.firestore {
             ||
             (
               isNonViewerMember(eventId)
+              && existing().assigneeUid == request.auth.uid
+              && incoming().completedByUid == request.auth.uid
               && incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'completedByUid', 'updatedAt'])
             )
           );
@@ -579,6 +581,10 @@ service cloud.firestore {
             ||
             (
               isNonViewerMember(eventId)
+              && request.auth.uid in existing().splitAmongUids
+              && incoming().settledUids.hasAll(existing().settledUids)
+              && request.auth.uid in incoming().settledUids
+              && incoming().settledUids.size() == existing().settledUids.size() + 1
               && incoming().diff(existing()).affectedKeys().hasOnly(['settledUids', 'updatedAt'])
             )
           );
