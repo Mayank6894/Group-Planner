@@ -99,8 +99,7 @@ interface EventDetailPanelProps {
 type DetailTab = 'tasks' | 'logs' | 'expenses' | 'media' | 'people';
 
 function makeId(prefix: string): string {
-  const rand = Math.random().toString(36).slice(2, 10);
-  return `${prefix}_${Date.now().toString(36)}_${rand}`;
+  return `${prefix}_${crypto.randomUUID().replaceAll('-', '')}`;
 }
 
 export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
@@ -1453,7 +1452,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
       <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EFF4F0] overflow-x-auto">
         {(
           [
-            { id: 'tasks', label: `Tasks (${tasks.length})`, icon: CheckSquare },
+            { id: 'tasks', label: event.category === 'shopping' ? `Items (${tasks.length})` : `Tasks (${tasks.length})`, icon: CheckSquare },
             { id: 'logs', label: `Logs (${logs.length})`, icon: Activity },
             { id: 'expenses', label: `Split (${expenses.length})`, icon: Receipt },
             { id: 'media', label: `Media (${mediaItems.length})`, icon: ImageIcon },
