@@ -1592,7 +1592,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
                 className="sm:col-span-2 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#2D6A5E] px-3 py-2 text-xs font-medium text-white hover:bg-[#24574D] cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Assign</span>
+                <span>{event.category === 'shopping' ? 'Add item' : 'Assign'}</span>
               </button>
             </form>
           )}
