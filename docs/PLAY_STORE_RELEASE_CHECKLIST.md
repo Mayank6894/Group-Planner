@@ -16,11 +16,13 @@ This checklist tracks release work; a checked item should be marked complete onl
 
 ## Phase 2 — Reminder reliability
 - [x] Improve client-side catch-up window after temporary tab suspension.
-- [ ] Implement a deployed server-side scheduler for recurring reminders and task due times.
-- [ ] Configure FCM/Web Push with VAPID credentials and a production service worker.
+- [x] Add timezone-aware event occurrence calculation and a protected server-side dispatcher endpoint for recurring reminders and task due times.
+- [ ] Deploy a Cloud Scheduler job to call the dispatcher every minute and verify delivery in production.
+- [x] Add FCM token registration, foreground handling and a background messaging service worker.
+- [ ] Configure VAPID credentials, Firebase Cloud Messaging and production service-worker delivery.
 - [ ] Add delivery deduplication, snooze/reschedule handling, timezone policy and notification preferences.
 - [ ] Test delivery with the app closed, device offline, browser suspended and across timezones.
-- **Important:** Current client-side reminders are not guaranteed when the app is closed.
+- **Important:** Background delivery code is present, but closed-app reminders are not production-ready until VAPID, FCM, Cloud Scheduler and hosting secrets are configured and end-to-end tested.
 
 ## Phase 3 — UI/UX
 - [x] Align the onboarding title with the official app name.
@@ -29,10 +31,11 @@ This checklist tracks release work; a checked item should be marked complete onl
 - [ ] Validate all screens on real Android devices and common screen sizes.
 
 ## Phase 4 — Product features
-- [ ] Complete birthday/anniversary and shopping/list workflows if included in the final product scope.
+- [x] Add birthday/anniversary annual reminders and a Shopping List event category using shared tasks.
 - [x] Add structured task due date/time input and in-app alerts while the event detail screen remains open.
 - [ ] Add background task due-time notifications and recurring task support.
-- [ ] Add timezone-aware schedules and event pagination.
+- [x] Store event timezone and support yearly birthday/anniversary recurrence.
+- [ ] Add event pagination.
 - [ ] Test invitations, role changes, expense splits, media and Google Workspace flows end-to-end.
 
 ## Phase 5 — Store and production release
