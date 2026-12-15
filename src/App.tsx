@@ -81,10 +81,11 @@ export default function App() {
 
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [phoneClaimVerified, setPhoneClaimVerified] = useState(false);
+  const [phoneClaimNumber, setPhoneClaimNumber] = useState<string | null>(null);
   const authUidRef = useRef<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profileLoading, setProfileLoading] = useState(true);
+  const phoneClaimVerified = Boolean(profile?.otpVerified && profile.mobileNumber && phoneClaimNumber === profile.mobileNumber);
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem('gp_theme');
@@ -157,7 +158,7 @@ export default function App() {
         authUidRef.current = nextUid;
         setProfile(null);
         setProfileLoading(Boolean(user));
-        setPhoneClaimVerified(false);
+        setPhoneClaimNumber(null);
         setEvents([]);
         setNotifications([]);
       }
@@ -166,7 +167,7 @@ export default function App() {
       if (user) {
         void user.getIdTokenResult().then((tokenResult) => {
           if (auth.currentUser?.uid === user.uid) {
-            setPhoneClaimVerified(tokenResult.claims.phone_verified === true);
+            setPhoneClaimNumber(typeof tokenResult.claims.phone_number === 'string' ? tokenResult.claims.phone_number : null);
           }
         }).catch(() => setPhoneClaimVerified(false));
       } else {
@@ -573,7 +574,7 @@ export default function App() {
         pendingInviteCode={pendingInviteCode}
         onCompleted={async () => {
           const refreshed = await firebaseUser?.getIdTokenResult(true);
-          setPhoneClaimVerified(refreshed?.claims.phone_verified === true);
+          setPhoneClaimNumber(typeof refreshed?.claims.phone_number === 'string' ? refreshed.phone_number : null);
         }}
       />
     );
