@@ -83,7 +83,7 @@ import {
   generateIcsCalendarContent,
 } from '../utils/exports';
 import { getRememberedInvitePhone, rememberInvitePhone } from '../utils/invitePhoneCache';
-import { formatTime12h, getTodayDateString } from '../utils/notifications';
+import { formatTime12h, getTodayDateString, showSystemNotification } from '../utils/notifications';
 import { CategoryGraphic } from './CategoryGraphic';
 import { maskPhone } from './EventModal';
 import { usePermissionPrompt } from './PermissionPromptProvider';
@@ -116,6 +116,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
 
   const [participants, setParticipants] = useState<EventParticipant[]>([]);
   const [tasks, setTasks] = useState<EventTask[]>([]);
+  const triggeredTaskRemindersRef = useRef<Set<string>>(new Set());
   const [logs, setLogs] = useState<EventLog[]>([]);
   const [expenses, setExpenses] = useState<EventExpense[]>([]);
   const [mediaItems, setMediaItems] = useState<EventMedia[]>([]);
@@ -579,6 +580,25 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
       handleFirestoreError(err, OperationType.CREATE, `events/${event.id}/tasks/${taskId}`);
     }
   };
+
+  // Task due alerts while this event is open. Background delivery requires the
+  // separately configured server scheduler and Web Push/FCM described in the release checklist.
+  useEffect(() => {
+    const checkDueTasks = () => {
+      const now = Date.now();
+      for (const task of tasks) {
+        if (task.completed || task.assigneeUid !== profile.uid || !task.dueTime) continue;
+        const dueAt = Date.parse(task.dueTime);
+        if (!Number.isFinite(dueAt) || dueAt > now || now - dueAt >= 5 * 60 * 1000) continue;
+        if (triggeredTaskRemindersRef.current.has(task.id)) continue;
+        triggeredTaskRemindersRef.current.add(task.id);
+        void showSystemNotification('Task due', task.title, `task-${task.id}`);
+      }
+    };
+    checkDueTasks();
+    const interval = setInterval(checkDueTasks, 15000);
+    return () => clearInterval(interval);
+  }, [tasks, profile.uid]);
 
   const handleToggleTask = async (task: EventTask) => {
     if (isViewer || task.assigneeUid !== profile.uid) return;
@@ -1530,14 +1550,16 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
                   </option>
                 ))}
               </select>
-              <input
-                type="text"
-                maxLength={32}
-                value={taskDueTime}
-                onChange={(e) => setTaskDueTime(e.target.value)}
-                placeholder="Due (e.g. 6:00 PM)"
-                className="sm:col-span-2 rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
-              />
+              <label className="sm:col-span-2 block text-xs text-[#6B7D76]">
+                Due date &amp; time
+                <input
+                  type="datetime-local"
+                  maxLength={32}
+                  value={taskDueTime}
+                  onChange={(e) => setTaskDueTime(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
+                />
+              </label>
               <button
                 type="submit"
                 className="sm:col-span-2 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#2D6A5E] px-3 py-2 text-xs font-medium text-white hover:bg-[#24574D] cursor-pointer"
