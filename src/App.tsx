@@ -572,8 +572,8 @@ export default function App() {
         existingProfile={profile}
         pendingInviteCode={pendingInviteCode}
         onCompleted={async () => {
-          const refreshed = await firebaseUser.getIdTokenResult(true);
-          setPhoneClaimVerified(refreshed.claims.phone_verified === true);
+          const refreshed = await firebaseUser?.getIdTokenResult(true);
+          setPhoneClaimVerified(refreshed?.claims.phone_verified === true);
         }}
       />
     );
