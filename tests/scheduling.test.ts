@@ -19,13 +19,24 @@ test('reads local clock in a named timezone', () => {
 
 test('fires one-time event at its local scheduled minute', () => {
   assert.equal(getDueEventOccurrence(base, new Date('2026-12-15T03:30:00.000Z')), '2026-12-15');
-  assert.equal(getDueEventOccurrence(base, new Date('2026-12-15T03:31:00.000Z')), null);
+  assert.equal(getDueEventOccurrence(base, new Date('2026-12-15T03:31:00.000Z')), '2026-12-15');
+  assert.equal(getDueEventOccurrence(base, new Date('2026-12-15T03:36:00.000Z')), null);
 });
 
 test('applies lead time and weekly recurrence', () => {
   const weekly = { ...base, scheduleType: 'weekly' as const, repeatDays: [2], notifyBeforeMinutes: 15 };
   assert.equal(getDueEventOccurrence(weekly, new Date('2026-12-15T03:15:00.000Z')), '2026-12-15');
   assert.equal(getDueEventOccurrence({ ...weekly, repeatDays: [3] }, new Date('2026-12-15T03:15:00.000Z')), null);
+});
+
+test('catches up a scheduled reminder for five minutes after its trigger', () => {
+  assert.equal(getDueEventOccurrence(base, new Date('2026-12-15T03:34:00.000Z')), '2026-12-15');
+  assert.equal(getDueEventOccurrence(base, new Date('2026-12-15T03:36:00.000Z')), null);
+});
+
+test('catches up a midnight-crossing lead time after the date changes', () => {
+  const event = { ...base, reminderTime: '00:10', notifyBeforeMinutes: 15, startDate: '2026-12-16' };
+  assert.equal(getDueEventOccurrence(event, new Date('2026-12-15T18:30:00.000Z')), '2026-12-16');
 });
 
 test('supports a reminder lead time crossing midnight', () => {
