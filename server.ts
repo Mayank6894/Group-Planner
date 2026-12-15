@@ -135,8 +135,8 @@ interface OtpRecord {
 }
 const otpStore = new Map<string, OtpRecord>();
 
-function hashOtp(uid: string, mobile: string, code: string): string {
-  return crypto.createHash('sha256').update(`${uid}:${mobile}:${code}`).digest('hex');
+function hashOtp(uid: string, mobile: string, code: string, pepper: string): string {
+  return crypto.createHmac('sha256', pepper).update(`${uid}:${mobile}:${code}`).digest('hex');
 }
 
 // Media upload directory
@@ -307,7 +307,7 @@ async function startServer() {
       }
       await ref.set({
         mobileNumber: mobile,
-        codeHash: hashOtp(uid, mobile, code),
+        codeHash: hashOtp(uid, mobile, code, process.env.OTP_HASH_SECRET || secret),
         expiresAt: now + 300000,
         attempts: 0,
         lastSentAt: now,
@@ -325,7 +325,8 @@ async function startServer() {
     const mobile = (typeof req.body?.mobileNumber === 'string' ? req.body.mobileNumber.trim() : '').replace(/[\s\-()]/g, '');
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
     if (!/^[0-9]{6}$/.test(code)) { res.status(400).json({ error: 'Enter the 6-digit OTP code.' }); return; }
-    if (!adminDb || !adminApp) { res.status(503).json({ error: 'Phone verification service is unavailable.' }); return; }
+    const otpPepper = process.env.OTP_HASH_SECRET || process.env.TWILIO_AUTH_TOKEN || '';
+    if (!adminDb || !adminApp || !otpPepper) { res.status(503).json({ error: 'Phone verification service is unavailable.' }); return; }
     try {
       const ref = adminDb.collection('otpChallenges').doc(uid);
       const snap = await ref.get();
@@ -335,7 +336,7 @@ async function startServer() {
       if (record.mobileNumber !== mobile) { res.status(400).json({ error: 'Mobile number does not match the requested code.' }); return; }
       const attempts = Number(record.attempts || 0);
       if (attempts >= 5) { await ref.delete(); res.status(429).json({ error: 'Too many failed attempts. Request a new OTP.' }); return; }
-      const candidate = Buffer.from(hashOtp(uid, mobile, code), 'hex');
+      const candidate = Buffer.from(hashOtp(uid, mobile, code, otpPepper), 'hex');
       const expected = Buffer.from(String(record.codeHash || ''), 'hex');
       if (candidate.length !== expected.length || !crypto.timingSafeEqual(candidate, expected)) {
         await ref.update({ attempts: attempts + 1 });
