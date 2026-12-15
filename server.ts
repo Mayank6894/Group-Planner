@@ -687,7 +687,7 @@ async function startServer() {
         contents: `Today's date is ${todayDate}. Parse this user request (which may be in English, Hindi, or Hinglish) into a structured reminder for Group Planner:\n"${promptText}"`,
         config: {
           systemInstruction:
-            'Extract reminder fields cleanly. Choose the closest category from: family, office, trip, medicine, insurance, school, daily, bills, errands. Use 24-hour HH:mm for reminderTime (default "09:00" if unspecified) and YYYY-MM-DD for startDate (resolve "today", "tomorrow", "kal", weekday names relative to todayDate). Include 2-5 concise actionable suggestedTasks when appropriate. Leave medicineDosage, policyNumber, premiumAmount empty strings unless relevant.',
+            'Extract reminder fields cleanly. Choose the closest category from: family, office, trip, medicine, insurance, school, daily, bills, errands, shopping, birthday. Use 24-hour HH:mm for reminderTime (default "09:00" if unspecified) and YYYY-MM-DD for startDate (resolve "today", "tomorrow", "kal", weekday names relative to todayDate). For birthdays and anniversaries use scheduleType "yearly". Include 2-5 concise actionable suggestedTasks when appropriate. Leave medicineDosage, policyNumber, premiumAmount empty strings unless relevant.',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
