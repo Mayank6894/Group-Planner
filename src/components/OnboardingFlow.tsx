@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { signOut } from 'firebase/auth';
 import type { User } from 'firebase/auth';
-import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
   ArrowLeft,
   Bell,
@@ -14,12 +14,13 @@ import {
 } from 'lucide-react';
 import { auth, db, handleFirestoreError, OperationType, signInWithGoogle } from '../firebase';
 import { VALIDATION_LIMITS } from '../types';
-import type { GenderOption } from '../types';
+import type { GenderOption, UserProfile } from '../types';
 import { requestNotificationPermission } from '../utils/notifications';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface OnboardingFlowProps {
   firebaseUser: User | null;
+  existingProfile?: UserProfile | null;
   pendingInviteCode: string | null;
   onCompleted: () => void;
 }
@@ -35,21 +36,28 @@ const COUNTRY_CODES = [
 
 export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   firebaseUser,
+  existingProfile,
   pendingInviteCode,
   onCompleted,
 }) => {
+  const savedMobile = existingProfile?.mobileNumber || '';
+  const savedCountryCode = COUNTRY_CODES.find(({ code }) => savedMobile.startsWith(code))?.code || '+91';
+  const savedMobileLocal = savedMobile
+    ? (savedMobile.startsWith(savedCountryCode) ? savedMobile.slice(savedCountryCode.length) : savedMobile).replace(/\D/g, '')
+    : '';
+
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState('');
 
   // Step within signed-in onboarding: 'details' -> 'otp'
   const [step, setStep] = useState<'details' | 'otp'>('details');
 
-  const [fullName, setFullName] = useState(firebaseUser?.displayName || '');
-  const [email, setEmail] = useState(firebaseUser?.email || '');
-  const [countryCode, setCountryCode] = useState('+91');
-  const [mobileLocal, setMobileLocal] = useState('');
-  const [gender, setGender] = useState<GenderOption>('prefer-not-to-say');
-  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const [fullName, setFullName] = useState(existingProfile?.fullName || firebaseUser?.displayName || '');
+  const [email, setEmail] = useState(existingProfile?.email || firebaseUser?.email || '');
+  const [countryCode, setCountryCode] = useState(savedCountryCode);
+  const [mobileLocal, setMobileLocal] = useState(savedMobileLocal);
+  const [gender, setGender] = useState<GenderOption>(existingProfile?.gender || 'prefer-not-to-say');
+  const [notificationsEnabled, setNotificationsEnabled] = useState(existingProfile?.notificationsEnabled || false);
 
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
@@ -216,6 +224,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
       const userRef = doc(db, 'users', firebaseUser.uid);
       const publicRef = doc(db, 'userPublic', firebaseUser.uid);
 
+      const existingProfileSnap = await getDoc(userRef);
       batch.set(userRef, {
         uid: firebaseUser.uid,
         fullName: cleanName,
@@ -224,15 +233,15 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
         gender,
         otpVerified: true,
         notificationsEnabled,
-        createdAt: serverTimestamp(),
+        createdAt: existingProfileSnap.exists() ? existingProfileSnap.data().createdAt : serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      }, { merge: true });
 
       batch.set(publicRef, {
         uid: firebaseUser.uid,
         displayName: cleanName,
         updatedAt: serverTimestamp(),
-      });
+      }, { merge: true });
 
       await batch.commit();
       onCompleted();
