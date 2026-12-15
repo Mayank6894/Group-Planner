@@ -29,8 +29,10 @@ export type EventCategory =
   | 'school'
   | 'daily'
   | 'bills'
-  | 'errands';
-export type ScheduleType = 'once' | 'daily' | 'weekly';
+  | 'errands'
+  | 'shopping'
+  | 'birthday';
+export type ScheduleType = 'once' | 'daily' | 'weekly' | 'yearly';
 export type ParticipantRole = 'organizer' | 'cohost' | 'participant' | 'viewer';
 export type InviteRole = 'cohost' | 'participant' | 'viewer';
 export type CurrencyCode = 'USD' | 'INR' | 'EUR' | 'GBP';
@@ -58,6 +60,7 @@ export interface GroupEvent {
   ownerName: string;
   participantIds: string[];
   startDate: string; // YYYY-MM-DD
+  timeZone?: string; // IANA timezone used for server-side scheduling
   reminderTime: string; // HH:mm
   scheduleType: ScheduleType;
   repeatDays: number[]; // 0 = Sun .. 6 = Sat
@@ -206,6 +209,8 @@ export const CATEGORY_LABELS: Record<EventCategory, string> = {
   daily: 'Daily Routine',
   bills: 'Shared Bills',
   errands: 'Errands',
+  shopping: 'Shopping List',
+  birthday: 'Birthday & Anniversary',
 };
 
 export const CATEGORY_ACCENTS: Record<
@@ -221,6 +226,8 @@ export const CATEGORY_ACCENTS: Record<
   daily: { dot: '#3E7A56', softBg: '#EAF3ED', text: '#28573B', border: '#C5DFCE' },
   bills: { dot: '#9A5161', softBg: '#F8ECEF', text: '#723845', border: '#E4C7CE' },
   errands: { dot: '#617042', softBg: '#F0F3EA', text: '#45522D', border: '#CFD9BD' },
+  shopping: { dot: '#A65D2E', softBg: '#F9EFE8', text: '#7C431F', border: '#E8CDBB' },
+  birthday: { dot: '#8C568A', softBg: '#F6EDF5', text: '#653E63', border: '#E2C9E0' },
 };
 
 export const CURRENCY_SYMBOLS: Record<CurrencyCode, string> = {
