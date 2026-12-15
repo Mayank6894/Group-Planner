@@ -136,12 +136,12 @@ service cloud.firestore {
         'startDate', 'reminderTime', 'scheduleType', 'repeatDays', 'notifyBeforeMinutes',
         'snoozeDefaultMinutes', 'soundEnabled', 'status', 'snoozedUntil', 'lastCompletedDate',
         'completedDates', 'medicineDosage', 'policyNumber', 'premiumAmount', 'clientContact',
-        'googleCalendarEventId', 'googleDriveFileUrl',
+        'googleCalendarEventId', 'googleDriveFileUrl', 'timeZone',
         'createdAt', 'updatedAt'
       ])
       && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
       && data.description is string && data.description.size() <= 1000
-      && data.category in ['family', 'office', 'trip', 'medicine', 'insurance', 'school', 'daily', 'bills', 'errands']
+      && data.category in ['family', 'office', 'trip', 'medicine', 'insurance', 'school', 'daily', 'bills', 'errands', 'shopping', 'birthday']
       && isValidId(data.ownerId)
       && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
       && data.participantIds is list
@@ -150,7 +150,7 @@ service cloud.firestore {
       && data.participantIds[0] is string
       && data.startDate is string && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
       && data.reminderTime is string && data.reminderTime.matches('^[0-2][0-9]:[0-5][0-9]$')
-      && data.scheduleType in ['once', 'daily', 'weekly']
+      && data.scheduleType in ['once', 'daily', 'weekly', 'yearly']
       && data.repeatDays is list && data.repeatDays.size() <= 7
       && (data.repeatDays.size() == 0 || (data.repeatDays[0] is int && data.repeatDays[0] >= 0 && data.repeatDays[0] <= 6))
       && data.notifyBeforeMinutes in [0, 5, 15, 30, 60]
@@ -166,6 +166,7 @@ service cloud.firestore {
       && (!('clientContact' in data) || (data.clientContact is string && data.clientContact.size() <= 80))
       && (!('googleCalendarEventId' in data) || (data.googleCalendarEventId is string && data.googleCalendarEventId.size() <= 200))
       && (!('googleDriveFileUrl' in data) || (data.googleDriveFileUrl is string && data.googleDriveFileUrl.size() <= 300))
+      && (!('timeZone' in data) || (data.timeZone is string && data.timeZone.size() >= 1 && data.timeZone.size() <= 64))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -434,7 +435,7 @@ service cloud.firestore {
               'scheduleType', 'repeatDays', 'notifyBeforeMinutes', 'snoozeDefaultMinutes',
               'soundEnabled', 'status', 'snoozedUntil', 'lastCompletedDate', 'completedDates',
               'medicineDosage', 'policyNumber', 'premiumAmount', 'clientContact',
-              'googleCalendarEventId', 'googleDriveFileUrl', 'updatedAt'
+              'googleCalendarEventId', 'googleDriveFileUrl', 'timeZone', 'updatedAt'
             ])
           )
           ||
