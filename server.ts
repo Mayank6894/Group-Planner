@@ -247,7 +247,7 @@ async function startServer() {
     return adminDb.runTransaction(async (tx) => {
       const existing = await tx.get(ref);
       if (existing.exists) return false;
-      tx.create(ref, { ...data, status: 'sending', createdAt: Date.now() });
+      tx.create(ref, { ...data, status: 'sending', createdAt: Date.now(), expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000) });
       return true;
     });
   }
@@ -721,7 +721,14 @@ async function startServer() {
     }
     try {
       const tokenId = crypto.createHash('sha256').update(token).digest('hex');
-      await adminDb.collection('users').doc(req.authUid!).collection('pushTokens').doc(tokenId).set({
+      const tokenCollection = adminDb.collection('users').doc(req.authUid!).collection('pushTokens');
+      const tokenRef = tokenCollection.doc(tokenId);
+      const existingToken = await tokenRef.get();
+      if (!existingToken.exists) {
+        const registeredTokens = await tokenCollection.limit(10).get();
+        if (registeredTokens.size >= 10) { res.status(429).json({ error: 'This account already has the maximum number of registered devices.' }); return; }
+      }
+      await tokenRef.set({
         token, updatedAt: Date.now(), userAgent: String(req.headers['user-agent'] || '').slice(0, 300),
       }, { merge: true });
       res.json({ ok: true });
