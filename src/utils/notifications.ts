@@ -83,6 +83,7 @@ export function isEventScheduledForDate(event: GroupEvent, dateStr: string): boo
     const dayOfWeek = new Date(y, m - 1, d).getDay();
     return event.repeatDays.includes(dayOfWeek);
   }
+  if (event.scheduleType === 'yearly') return event.startDate.slice(5) === dateStr.slice(5);
   return false;
 }
 
