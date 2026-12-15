@@ -416,6 +416,23 @@ export default function App() {
     };
   }, [events]);
 
+  const handleDeleteAccount = async () => {
+    if (!window.confirm('Permanently delete your Group Planner account, your owned events and attachments, and remove you from shared groups? This cannot be undone.')) return;
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error('Please sign in again.');
+      const response = await fetch('/api/account/delete', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || 'Account deletion failed.');
+      await signOutWorkspace();
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Account deletion failed.');
+    }
+  };
+
   const handleChangeTheme = async (nextTheme: ThemeMode) => {
     setTheme(nextTheme);
     if (profile) {
@@ -723,6 +740,14 @@ export default function App() {
                     >
                       <LogOut className="w-3.5 h-3.5" />
                       <span>Sign out</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteAccount()}
+                      className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-medium text-[#9C2F2A] hover:bg-[#FDF2F2] flex items-center gap-2 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Delete account and data</span>
                     </button>
                   </div>
                 </div>
