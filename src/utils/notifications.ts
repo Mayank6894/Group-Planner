@@ -62,8 +62,7 @@ export async function showSystemNotification(title: string, body: string, tag?: 
   }
 }
 
-export function getTodayDateString(): string {
-  const now = new Date();
+export function getTodayDateString(now = new Date()): string {
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
@@ -96,11 +95,11 @@ export function getNextTriggerTime(event: GroupEvent, now = new Date()): Date | 
     }
   }
 
-  const todayStr = getTodayDateString();
+  const todayStr = getTodayDateString(now);
   if (event.lastCompletedDate === todayStr) return null;
 
   const [hh, mm] = event.reminderTime.split(':').map(Number);
-  if (Number.isNaN(hh) || Number.isNaN(mm)) return null;
+  if (!Number.isInteger(hh) || !Number.isInteger(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
 
   if (!isEventScheduledForDate(event, todayStr)) return null;
 
