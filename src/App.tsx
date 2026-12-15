@@ -169,7 +169,7 @@ export default function App() {
           if (auth.currentUser?.uid === user.uid) {
             setPhoneClaimNumber(typeof tokenResult.claims.phone_number === 'string' ? tokenResult.claims.phone_number : null);
           }
-        }).catch(() => setPhoneClaimVerified(false));
+        }).catch(() => setPhoneClaimNumber(null));
       } else {
         setProfileLoading(false);
       }
