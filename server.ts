@@ -374,30 +374,43 @@ async function startServer() {
 
   app.post('/api/otp/verify', express.json({ limit: '16kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     const uid = req.authUid!;
-    const mobile = (typeof req.body?.mobileNumber === 'string' ? req.body.mobileNumber.trim() : '').replace(/[\s\-()]/g, '');
+    const mobile = (typeof req.body?.mobileNumber === 'string' ? req.body.mobileNumber.trim() : '').replace(/[\\s\\-()]/g, '');
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
     if (!/^[0-9]{6}$/.test(code)) { res.status(400).json({ error: 'Enter the 6-digit OTP code.' }); return; }
     const otpPepper = process.env.OTP_HASH_SECRET || process.env.TWILIO_AUTH_TOKEN || '';
     if (!adminDb || !adminApp || !otpPepper) { res.status(503).json({ error: 'Phone verification service is unavailable.' }); return; }
     try {
       const ref = adminDb.collection('otpChallenges').doc(uid);
-      const snap = await ref.get();
-      if (!snap.exists) { res.status(400).json({ error: 'No active OTP found. Request a new code.' }); return; }
-      const record = snap.data()!;
-      if (Date.now() > Number(record.expiresAt || 0)) { await ref.delete(); res.status(400).json({ error: 'OTP expired. Request a new code.' }); return; }
-      if (record.mobileNumber !== mobile) { res.status(400).json({ error: 'Mobile number does not match the requested code.' }); return; }
-      const attempts = Number(record.attempts || 0);
-      if (attempts >= 5) { await ref.delete(); res.status(429).json({ error: 'Too many failed attempts. Request a new OTP.' }); return; }
-      const candidate = Buffer.from(hashOtp(uid, mobile, code, otpPepper), 'hex');
-      const expected = Buffer.from(String(record.codeHash || ''), 'hex');
-      if (candidate.length !== expected.length || !crypto.timingSafeEqual(candidate, expected)) {
-        await ref.update({ attempts: attempts + 1 });
-        res.status(400).json({ error: 'Incorrect OTP code. Please try again.' }); return;
+      const verification = await adminDb.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return { error: 'No active OTP found. Request a new code.', status: 400 };
+        const record = snap.data()!;
+        if (Date.now() > Number(record.expiresAt || 0)) {
+          tx.delete(ref);
+          return { error: 'OTP expired. Request a new code.', status: 400 };
+        }
+        if (record.mobileNumber !== mobile) return { error: 'Mobile number does not match the requested code.', status: 400 };
+        const attempts = Number(record.attempts || 0);
+        if (attempts >= 5) {
+          tx.delete(ref);
+          return { error: 'Too many failed attempts. Request a new OTP.', status: 429 };
+        }
+        const candidate = Buffer.from(hashOtp(uid, mobile, code, otpPepper), 'hex');
+        const expected = Buffer.from(String(record.codeHash || ''), 'hex');
+        if (candidate.length !== expected.length || !crypto.timingSafeEqual(candidate, expected)) {
+          tx.update(ref, { attempts: attempts + 1 });
+          return { error: 'Incorrect OTP code. Please try again.', status: 400 };
+        }
+        tx.delete(ref);
+        return { verified: true as const };
+      });
+      if (!verification.verified) {
+        res.status(verification.status || 400).json({ error: verification.error || 'OTP verification failed.' });
+        return;
       }
       const auth = getAuth(adminApp);
       const user = await auth.getUser(uid);
       await auth.setCustomUserClaims(uid, { ...(user.customClaims || {}), phone_verified: true });
-      await ref.delete();
       res.json({ verified: true, verifiedAt: new Date().toISOString(), refreshToken: true });
     } catch (error) {
       console.error('OTP verify error:', error);
