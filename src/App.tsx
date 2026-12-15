@@ -294,7 +294,7 @@ export default function App() {
         const trigger = getNextTriggerTime(evt, now);
         if (!trigger) continue;
         const diffMs = now.getTime() - trigger.getTime();
-        if (diffMs >= 0 && diffMs < 60000) {
+        if (diffMs >= 0 && diffMs < 5 * 60 * 1000) {
           const slotKey = `${evt.id}:${todayStr}:${trigger.getHours()}:${trigger.getMinutes()}`;
           if (!triggeredSlotKeysRef.current.has(slotKey)) {
             triggeredSlotKeysRef.current.add(slotKey);
