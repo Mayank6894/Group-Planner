@@ -526,6 +526,7 @@ export const EventModal: React.FC<EventModalProps> = ({
         reminderTime,
         scheduleType,
         repeatDays: scheduleType === 'weekly' ? repeatDays : [],
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
         notifyBeforeMinutes,
         snoozeDefaultMinutes,
         soundEnabled,
