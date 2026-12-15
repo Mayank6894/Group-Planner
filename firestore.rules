@@ -549,7 +549,8 @@ service cloud.firestore {
             (
               isNonViewerMember(eventId)
               && existing().assigneeUid == request.auth.uid
-              && incoming().completedByUid == request.auth.uid
+              && ((incoming().completed == true && incoming().completedByUid == request.auth.uid)
+                || (incoming().completed == false && incoming().completedByUid == ''))
               && incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'completedByUid', 'updatedAt'])
             )
           );
