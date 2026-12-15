@@ -519,9 +519,10 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'role', 'canEditEvent', 'canAssignTasks', 'canSplitExpenses', 'canUploadMedia', 'updatedAt'
           ]);
-        allow delete: if isValidId(eventId) && isValidId(participantId) && (
-          isEventOrganizer(eventId) || isOwner(participantId)
-        ) && participantId != eventDoc(eventId).ownerId;
+        // Participant self-removal must go through the authenticated server leave endpoint,
+        // which also updates the parent participantIds list and reassigns pending work.
+        allow delete: if isValidId(eventId) && isValidId(participantId)
+          && isEventOrganizer(eventId) && participantId != eventDoc(eventId).ownerId;
       }
 
       // Subcollection: Tasks
