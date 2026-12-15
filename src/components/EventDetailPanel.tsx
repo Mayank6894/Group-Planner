@@ -581,7 +581,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
   };
 
   const handleToggleTask = async (task: EventTask) => {
-    if (isViewer) return;
+    if (isViewer || task.assigneeUid !== profile.uid) return;
     try {
       await updateDoc(doc(db, 'events', event.id, 'tasks', task.id), {
         completed: !task.completed,
@@ -705,8 +705,9 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
   };
 
   const handleToggleSettled = async (exp: EventExpense, uid: string) => {
-    if (isViewer) return;
+    if (isViewer || uid !== profile.uid) return;
     const already = exp.settledUids.includes(uid);
+    if (already) return;
     const nextSettled = already ? exp.settledUids.filter((id) => id !== uid) : [...exp.settledUids, uid];
     try {
       await updateDoc(doc(db, 'events', event.id, 'expenses', exp.id), {
@@ -1915,7 +1916,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
                             <div key={uid} className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
-                                disabled={isViewer}
+                                disabled={isViewer || uid !== profile.uid || settled}
                                 onClick={() => void handleToggleSettled(exp, uid)}
                                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                                   settled
