@@ -574,7 +574,7 @@ export default function App() {
         pendingInviteCode={pendingInviteCode}
         onCompleted={async () => {
           const refreshed = await firebaseUser?.getIdTokenResult(true);
-          setPhoneClaimNumber(typeof refreshed?.claims.verified_mobile === 'string' ? refreshed.verified_mobile : null);
+          setPhoneClaimNumber(typeof refreshed?.claims.verified_mobile === 'string' ? refreshed.claims.verified_mobile : null);
         }}
       />
     );
