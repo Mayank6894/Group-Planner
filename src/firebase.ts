@@ -46,19 +46,26 @@ googleProvider.setCustomParameters({ prompt: 'consent' });
 
 // In-memory only Google Workspace access token cache (never stored in localStorage/sessionStorage)
 let cachedWorkspaceToken: string | null = null;
+let cachedWorkspaceUid: string | null = null;
 
 onAuthStateChanged(auth, (user) => {
-  if (!user) {
+  if (!user || (cachedWorkspaceUid && cachedWorkspaceUid !== user.uid)) {
     cachedWorkspaceToken = null;
+    cachedWorkspaceUid = null;
   }
 });
 
 export function getWorkspaceAccessToken(): string | null {
+  if (!auth.currentUser || auth.currentUser.uid !== cachedWorkspaceUid) {
+    clearWorkspaceAccessToken();
+    return null;
+  }
   return cachedWorkspaceToken;
 }
 
 export function clearWorkspaceAccessToken(): void {
   cachedWorkspaceToken = null;
+  cachedWorkspaceUid = null;
 }
 
 export async function signInWithGoogle() {
@@ -72,6 +79,7 @@ export async function connectGoogleWorkspace(): Promise<string> {
     throw new Error('Could not obtain Google Workspace access permission. Please try again.');
   }
   cachedWorkspaceToken = credential.accessToken;
+  cachedWorkspaceUid = result.user.uid;
   return credential.accessToken;
 }
 
