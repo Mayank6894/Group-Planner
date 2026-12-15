@@ -167,7 +167,7 @@ export default function App() {
       if (user) {
         void user.getIdTokenResult().then((tokenResult) => {
           if (auth.currentUser?.uid === user.uid) {
-            setPhoneClaimNumber(typeof tokenResult.claims.phone_number === 'string' ? tokenResult.claims.phone_number : null);
+            setPhoneClaimNumber(typeof tokenResult.claims.verified_mobile === 'string' ? tokenResult.claims.verified_mobile : null);
           }
         }).catch(() => setPhoneClaimNumber(null));
       } else {
@@ -574,7 +574,7 @@ export default function App() {
         pendingInviteCode={pendingInviteCode}
         onCompleted={async () => {
           const refreshed = await firebaseUser?.getIdTokenResult(true);
-          setPhoneClaimNumber(typeof refreshed?.claims.phone_number === 'string' ? refreshed.phone_number : null);
+          setPhoneClaimNumber(typeof refreshed?.claims.verified_mobile === 'string' ? refreshed.phone_number : null);
         }}
       />
     );
