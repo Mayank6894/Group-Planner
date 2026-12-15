@@ -20,7 +20,7 @@ service cloud.firestore {
       return request.auth != null;
     }
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.phone_verified == true && request.auth.token.phone_number is string;
+      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.phone_verified == true && request.auth.token.verified_mobile is string;
     }
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
@@ -90,7 +90,7 @@ service cloud.firestore {
       && data.gender in ['female', 'male', 'non-binary', 'prefer-not-to-say']
       && data.otpVerified == true
       && request.auth.token.phone_verified == true
-      && request.auth.token.phone_number == data.mobileNumber
+      && request.auth.token.verified_mobile == data.mobileNumber
       && data.notificationsEnabled is bool
       && (!('preferredTheme' in data) || data.preferredTheme in ['sage', 'sand', 'evening'])
       && (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100))
