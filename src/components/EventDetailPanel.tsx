@@ -160,6 +160,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
   // Media upload & voice note state
   const [mediaCaption, setMediaCaption] = useState('');
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [leavingEvent, setLeavingEvent] = useState(false);
   const [recordingAudio, setRecordingAudio] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -433,12 +434,39 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
   };
 
   const handleDeleteEvent = async () => {
-    if (!isOrganizer) return;
+    if (!isOrganizer || !window.confirm('Delete this event and all its tasks, expenses, notes and attachments? This cannot be undone.')) return;
     try {
-      await deleteDoc(doc(db, 'events', event.id));
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error('Please sign in again.');
+      const response = await fetch(`/api/events/${event.id}/delete`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || 'Event deletion failed.');
       onDeleted();
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `events/${event.id}`);
+      setActionError(err instanceof Error ? err.message : 'Event deletion failed.');
+    }
+  };
+
+  const handleLeaveEvent = async () => {
+    if (isOrganizer || leavingEvent || !window.confirm('Leave this shared event? Your assigned tasks will be reassigned to the organizer.')) return;
+    setLeavingEvent(true);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error('Please sign in again.');
+      const response = await fetch(`/api/events/${event.id}/leave`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || 'Could not leave this event.');
+      onDeleted();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not leave this event.');
+    } finally {
+      setLeavingEvent(false);
     }
   };
 
@@ -2062,7 +2090,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
                   )}
                   {item.kind === 'video' && (
                     <div className="aspect-[4/3] bg-[#1A2421] flex items-center justify-center">
-                      <video src={item.url} controls playsInline className="w-full h-full object-contain" />
+                      <video src={mediaSources[item.id] || undefined} controls playsInline className="w-full h-full object-contain" />
                     </div>
                   )}
                   {item.kind === 'audio' && (
@@ -2071,7 +2099,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
                         <Mic className="w-4 h-4" />
                         <span>Audio Note</span>
                       </div>
-                      <audio src={item.url} controls className="w-full" />
+                      <audio src={mediaSources[item.id] || undefined} controls className="w-full" />
                     </div>
                   )}
                   <div className="p-3.5 flex items-start justify-between gap-2">
@@ -2286,6 +2314,18 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
               })}
             </div>
           </div>
+
+          {!isOrganizer && (
+            <div className="rounded-2xl border border-[#E8CFC2] bg-[#FBF5F1] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-[#874323]">Leave this shared group</p>
+                <p className="mt-1 text-xs text-[#7C5B4A]">Your access will be removed and your pending tasks will return to the organizer.</p>
+              </div>
+              <button type="button" disabled={leavingEvent} onClick={() => void handleLeaveEvent()} className="rounded-xl border border-[#D7B6A4] px-3 py-2 text-xs font-semibold text-[#874323] hover:bg-white disabled:opacity-60">
+                {leavingEvent ? 'Leaving...' : 'Leave group'}
+              </button>
+            </div>
+          )}
 
           {/* Generated Invite Links (single authoritative list) */}
           {invites.length > 0 && (
