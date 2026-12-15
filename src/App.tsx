@@ -287,7 +287,7 @@ export default function App() {
   useEffect(() => {
     if (!firebaseUser || !profile?.otpVerified) return;
     let active = true;
-    let stopForegroundListener = () => undefined;
+    let stopForegroundListener: () => void = () => {};
     if (profile.notificationsEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       void registerPushNotifications().catch((error) => {
         console.warn('Push notification registration unavailable:', error);
