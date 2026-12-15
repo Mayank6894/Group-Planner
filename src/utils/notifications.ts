@@ -89,6 +89,7 @@ export function isEventScheduledForDate(event: GroupEvent, dateStr: string): boo
 
 export function getNextTriggerTime(event: GroupEvent, now = new Date()): Date | null {
   if (event.status !== 'active') return null;
+  if (event.timeZone && event.timeZone !== Intl.DateTimeFormat().resolvedOptions().timeZone) return null;
   if (event.snoozedUntil) {
     const snoozeDate = new Date(event.snoozedUntil);
     if (!Number.isNaN(snoozeDate.getTime()) && snoozeDate.getTime() > now.getTime() - 60000) {
