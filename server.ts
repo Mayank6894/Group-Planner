@@ -770,10 +770,13 @@ async function startServer() {
         if (members.length === 0) continue;
 
         const snoozeAt = typeof event.snoozedUntil === 'string' ? Date.parse(event.snoozedUntil) : NaN;
+        const snoozePending = Number.isFinite(snoozeAt) && snoozeAt > now.getTime();
         const snoozedDue = Number.isFinite(snoozeAt) && snoozeAt <= now.getTime() && snoozeAt > now.getTime() - 5 * 60 * 1000;
         const occurrence = snoozedDue
           ? `snooze-${event.snoozedUntil}`
-          : getDueEventOccurrence(event as Parameters<typeof getDueEventOccurrence>[0], now);
+          : snoozePending
+            ? null
+            : getDueEventOccurrence(event as Parameters<typeof getDueEventOccurrence>[0], now);
         if (occurrence) {
           const dispatchId = crypto.createHash('sha256').update(`event:${eventId}:${occurrence}`).digest('hex').slice(0, 40);
           if (await claimDispatch(dispatchId, { eventId, kind: 'event', occurrence })) {
