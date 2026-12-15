@@ -81,6 +81,7 @@ export default function App() {
 
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [phoneClaimVerified, setPhoneClaimVerified] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profileLoading, setProfileLoading] = useState(true);
 
@@ -152,7 +153,14 @@ export default function App() {
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
-      if (!user) {
+      if (user) {
+        void user.getIdTokenResult().then((tokenResult) => {
+          if (auth.currentUser?.uid === user.uid) {
+            setPhoneClaimVerified(tokenResult.claims.phone_verified === true);
+          }
+        }).catch(() => setPhoneClaimVerified(false));
+      } else {
+        setPhoneClaimVerified(false);
         setProfile(null);
         setProfileLoading(false);
         setEvents([]);
@@ -191,7 +199,7 @@ export default function App() {
 
   // Synced Events listener
   useEffect(() => {
-    if (!authReady || !firebaseUser || !profile?.otpVerified) {
+    if (!authReady || !firebaseUser || !profile?.otpVerified || !phoneClaimVerified) {
       setEventsLoading(false);
       return;
     }
@@ -216,11 +224,11 @@ export default function App() {
       }
     );
     return unsub;
-  }, [authReady, firebaseUser, profile?.otpVerified]);
+  }, [authReady, firebaseUser, profile?.otpVerified, phoneClaimVerified]);
 
   // User Notifications listener
   useEffect(() => {
-    if (!authReady || !firebaseUser || !profile?.otpVerified) return;
+    if (!authReady || !firebaseUser || !profile?.otpVerified || !phoneClaimVerified) return;
     const nQuery = query(
       collection(db, 'users', firebaseUser.uid, 'notifications'),
       orderBy('createdAt', 'desc'),
@@ -285,7 +293,7 @@ export default function App() {
 
   // Register FCM push delivery when the user has opted in and browser permission is granted.
   useEffect(() => {
-    if (!firebaseUser || !profile?.otpVerified) return;
+    if (!firebaseUser || !profile?.otpVerified || !phoneClaimVerified) return;
     let active = true;
     let stopForegroundListener: () => void = () => {};
     if (profile.notificationsEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
@@ -305,11 +313,11 @@ export default function App() {
       active = false;
       stopForegroundListener();
     };
-  }, [firebaseUser, profile?.otpVerified, profile?.notificationsEnabled]);
+  }, [firebaseUser, profile?.otpVerified, profile?.notificationsEnabled, phoneClaimVerified]);
 
   // Time-based reminder scheduler
   useEffect(() => {
-    if (!profile?.otpVerified || events.length === 0) return;
+    if (!profile?.otpVerified || !phoneClaimVerified || events.length === 0) return;
 
     const checkDueReminders = () => {
       const now = new Date();
@@ -338,7 +346,7 @@ export default function App() {
     checkDueReminders();
     const interval = setInterval(checkDueReminders, 15000);
     return () => clearInterval(interval);
-  }, [events, profile?.otpVerified]);
+  }, [events, profile?.otpVerified, phoneClaimVerified]);
 
   const filteredEvents = useMemo(() => {
     return events.filter((evt) => {
@@ -551,12 +559,16 @@ export default function App() {
     );
   }
 
-  if (!firebaseUser || !profile || !profile.otpVerified) {
+  if (!firebaseUser || !profile || !profile.otpVerified || !phoneClaimVerified) {
     return (
       <OnboardingFlow
         firebaseUser={firebaseUser}
+        existingProfile={profile}
         pendingInviteCode={pendingInviteCode}
-        onCompleted={() => {}}
+        onCompleted={async () => {
+          const refreshed = await firebaseUser.getIdTokenResult(true);
+          setPhoneClaimVerified(refreshed.claims.phone_verified === true);
+        }}
       />
     );
   }
