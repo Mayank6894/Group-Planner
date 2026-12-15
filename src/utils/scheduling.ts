@@ -62,7 +62,7 @@ function occursOn(event: ScheduledEventLike, date: string, weekday: number): boo
   return event.scheduleType === 'yearly' && event.startDate.slice(5) === date.slice(5);
 }
 
-/** Returns the occurrence date when an event reminder should fire in this minute. */
+/** Returns an occurrence date during the five-minute scheduler catch-up window. */
 export function getDueEventOccurrence(event: ScheduledEventLike, now: Date): string | null {
   const zone = event.timeZone || 'UTC';
   const clock = getZonedClock(now, zone);
