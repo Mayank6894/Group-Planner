@@ -242,11 +242,11 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, `users/${firebaseUser.uid}/notifications`)
     );
     return unsub;
-  }, [authReady, firebaseUser, profile?.otpVerified]);
+  }, [authReady, firebaseUser, profile?.otpVerified, phoneClaimVerified]);
 
   // WebSocket live push connection
   useEffect(() => {
-    if (!authReady || !firebaseUser || !profile?.otpVerified) return;
+    if (!authReady || !firebaseUser || !profile?.otpVerified || !phoneClaimVerified) return;
     let ws: WebSocket | null = null;
     let closed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -289,7 +289,7 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws) ws.close();
     };
-  }, [authReady, firebaseUser, profile?.otpVerified]);
+  }, [authReady, firebaseUser, profile?.otpVerified, phoneClaimVerified]);
 
   // Register FCM push delivery when the user has opted in and browser permission is granted.
   useEffect(() => {
