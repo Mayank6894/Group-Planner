@@ -82,6 +82,7 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [phoneClaimVerified, setPhoneClaimVerified] = useState(false);
+  const authUidRef = useRef<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profileLoading, setProfileLoading] = useState(true);
 
@@ -151,6 +152,15 @@ export default function App() {
   // Auth listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
+      const nextUid = user?.uid || null;
+      if (authUidRef.current !== nextUid) {
+        authUidRef.current = nextUid;
+        setProfile(null);
+        setProfileLoading(Boolean(user));
+        setPhoneClaimVerified(false);
+        setEvents([]);
+        setNotifications([]);
+      }
       setFirebaseUser(user);
       setAuthReady(true);
       if (user) {
@@ -160,15 +170,11 @@ export default function App() {
           }
         }).catch(() => setPhoneClaimVerified(false));
       } else {
-        setPhoneClaimVerified(false);
-        setProfile(null);
         setProfileLoading(false);
-        setEvents([]);
-        setNotifications([]);
       }
     });
     return unsub;
-  }, []);
+  }, []););
 
   // User Profile listener
   useEffect(() => {
