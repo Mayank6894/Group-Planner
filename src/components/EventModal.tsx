@@ -736,7 +736,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                   <button
                     key={cat}
                     type="button"
-                    onClick={() => setCategory(cat)}
+                    onClick={() => { setCategory(cat); if (cat === 'birthday') setScheduleType('yearly'); }}
                     style={
                       active
                         ? { backgroundColor: accent.dot, color: '#FFFFFF', borderColor: accent.dot }
