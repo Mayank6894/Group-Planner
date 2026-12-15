@@ -760,7 +760,7 @@ async function startServer() {
         const snoozedDue = Number.isFinite(snoozeAt) && snoozeAt <= now.getTime() && snoozeAt > now.getTime() - 90000;
         const occurrence = snoozedDue
           ? `snooze-${event.snoozedUntil}`
-          : getDueEventOccurrence(event, now);
+          : getDueEventOccurrence(event as Parameters<typeof getDueEventOccurrence>[0], now);
         if (occurrence) {
           const dispatchId = crypto.createHash('sha256').update(`event:${eventId}:${occurrence}`).digest('hex').slice(0, 40);
           if (await claimDispatch(dispatchId, { eventId, kind: 'event', occurrence })) {
@@ -785,7 +785,7 @@ async function startServer() {
         const taskSnap = await eventDoc.ref.collection('tasks').limit(200).get();
         for (const taskDoc of taskSnap.docs) {
           const task = taskDoc.data();
-          if (!isTaskDueInWindow(task, now) || typeof task.assigneeUid !== 'string' || !members.includes(task.assigneeUid)) continue;
+          if (!isTaskDueInWindow(task as Parameters<typeof isTaskDueInWindow>[0], now) || typeof task.assigneeUid !== 'string' || !members.includes(task.assigneeUid)) continue;
           const dispatchId = crypto.createHash('sha256').update(`task:${eventId}:${taskDoc.id}:${task.dueTime}`).digest('hex').slice(0, 40);
           if (!(await claimDispatch(dispatchId, { eventId, taskId: taskDoc.id, kind: 'task', dueTime: task.dueTime }))) continue;
           try {
