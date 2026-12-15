@@ -42,7 +42,8 @@ This checklist tracks release work; a checked item should be marked complete onl
 - [ ] Complete Google Play Data safety form and app content declarations.
 - [ ] Verify app signing, package ID, target SDK, permissions and release build.
 - [ ] Prepare icon, feature graphic, screenshots, short/full descriptions and localized listing.
-- [ ] Run automated unit, integration, Firestore rules and end-to-end tests.
+- [x] Add automated unit tests for reminder date, recurrence and time validation utilities.
+- [ ] Add integration, Firestore rules emulator and end-to-end tests.
 - [ ] Run closed testing and resolve all critical/high issues before production rollout.
 - [ ] Confirm production monitoring, backups, incident response and support process.
 
