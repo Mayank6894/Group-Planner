@@ -23,7 +23,7 @@ export async function registerPushNotifications(): Promise<string | null> {
   if (!(await isSupported())) return null;
   const { getMessaging } = await import('firebase/messaging');
   const messaging = getMessaging(getApp());
-  const registration = await navigator.serviceWorker.register('/firebase-messaging-sw.js');
+  const registration = await navigator.serviceWorker.ready;
   const token = await getToken(messaging, { vapidKey: VAPID_KEY, serviceWorkerRegistration: registration });
   if (!token) return null;
   await pushApi('/api/push/register', token);
@@ -35,8 +35,7 @@ export async function unregisterPushNotifications(): Promise<void> {
   if (!(await isSupported())) return;
   const { getMessaging } = await import('firebase/messaging');
   const messaging = getMessaging(getApp());
-  const registration = await navigator.serviceWorker.getRegistration('/firebase-messaging-sw.js');
-  if (!registration) return;
+  const registration = await navigator.serviceWorker.ready;
   const token = await getToken(messaging, { vapidKey: VAPID_KEY, serviceWorkerRegistration: registration }).catch(() => '');
   if (token) await pushApi('/api/push/unregister', token);
 }
