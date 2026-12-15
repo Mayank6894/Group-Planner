@@ -425,6 +425,7 @@ export const EventModal: React.FC<EventModalProps> = ({
         headers: {
           Authorization: `Bearer ${token}`,
           'x-mime-type': item.mimeType,
+          'x-event-id': eventId,
           'Content-Type': item.mimeType,
         },
         body: item.file,
