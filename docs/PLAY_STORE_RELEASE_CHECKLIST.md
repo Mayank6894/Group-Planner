@@ -12,7 +12,8 @@ This checklist tracks release work; a checked item should be marked complete onl
 - [ ] Configure and test Firebase Admin credentials, Twilio credentials and production secrets.
 - [ ] Deploy Firestore rules and run emulator-based authorization tests, including regression tests for existing users and event owners.
 - [ ] Move uploads from local disk to private durable object storage before using ephemeral or multi-instance hosting.
-- [ ] Test event deletion and participant leave flows for orphaned subcollections and stale membership.
+- [x] Add server-side participant leave and recursive event deletion, including cleanup of local media files and invite/dispatch records.
+- [ ] Test leave/deletion flows against production storage and validate cleanup after partial failures.
 
 ## Phase 2 — Reminder reliability
 - [x] Improve client-side catch-up window after temporary tab suspension.
@@ -33,7 +34,8 @@ This checklist tracks release work; a checked item should be marked complete onl
 ## Phase 4 — Product features
 - [x] Add birthday/anniversary annual reminders and a Shopping List event category using shared tasks.
 - [x] Add structured task due date/time input and in-app alerts while the event detail screen remains open.
-- [ ] Add background task due-time notifications and recurring task support.
+- [x] Add server-dispatched background due-time notifications for one-time tasks.
+- [ ] Add recurring task support and verify task rescheduling.
 - [x] Store event timezone and support yearly birthday/anniversary recurrence.
 - [ ] Add event pagination.
 - [ ] Test invitations, role changes, expense splits, media and Google Workspace flows end-to-end.
@@ -41,7 +43,8 @@ This checklist tracks release work; a checked item should be marked complete onl
 ## Phase 5 — Store and production release
 - [ ] Complete and publish the Privacy Policy at a stable public HTTPS URL.
 - [ ] Complete Terms of Use and operator/support details.
-- [ ] Implement and test account deletion and data export.
+- [x] Implement a recent-auth account deletion endpoint and Settings action for profiles, owned events, shared membership, invites, notifications and local media.
+- [ ] Test account deletion against production storage/backups and implement personal data export.
 - [ ] Complete Google Play Data safety form and app content declarations.
 - [ ] Verify app signing, package ID, target SDK, permissions and release build.
 - [ ] Prepare icon, feature graphic, screenshots, short/full descriptions and localized listing.
