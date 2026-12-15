@@ -57,6 +57,7 @@ import type { ParsedAiReminder } from './services/aiTools';
 import { CATEGORY_ACCENTS, CATEGORY_LABELS } from './types';
 import type { CreatedInviteLink, EventCategory, GroupEvent, ThemeMode, UserNotification, UserProfile } from './types';
 import { buildSmsShareUrl, buildWhatsAppShareUrl } from './utils/exports';
+import { listenForForegroundPush, registerPushNotifications, unregisterPushNotifications } from './services/pushNotifications';
 import {
   formatTime12h,
   getNextTriggerTime,
@@ -281,6 +282,30 @@ export default function App() {
       if (ws) ws.close();
     };
   }, [authReady, firebaseUser, profile?.otpVerified]);
+
+  // Register FCM push delivery when the user has opted in and browser permission is granted.
+  useEffect(() => {
+    if (!firebaseUser || !profile?.otpVerified) return;
+    let active = true;
+    let stopForegroundListener = () => undefined;
+    if (profile.notificationsEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      void registerPushNotifications().catch((error) => {
+        console.warn('Push notification registration unavailable:', error);
+      });
+      void listenForForegroundPush((title, body) => {
+        void showSystemNotification(title, body, `foreground-${Date.now()}`);
+      }).then((stop) => {
+        if (active) stopForegroundListener = stop;
+        else stop();
+      }).catch(() => undefined);
+    } else if (!profile.notificationsEnabled) {
+      void unregisterPushNotifications().catch(() => undefined);
+    }
+    return () => {
+      active = false;
+      stopForegroundListener();
+    };
+  }, [firebaseUser, profile?.otpVerified, profile?.notificationsEnabled]);
 
   // Time-based reminder scheduler
   useEffect(() => {
