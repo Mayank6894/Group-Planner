@@ -14,6 +14,7 @@ A shared reminder and task planner for families, friends, trips and teams.
 6. Run `bun run dev`.
 
 ## Checks
+- `bun run test` runs automated reminder utility tests.
 - `bun run lint` runs TypeScript checking.
 - `bun run build` creates the production web/PWA build.
 
