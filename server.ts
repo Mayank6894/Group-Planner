@@ -757,7 +757,7 @@ async function startServer() {
         if (members.length === 0) continue;
 
         const snoozeAt = typeof event.snoozedUntil === 'string' ? Date.parse(event.snoozedUntil) : NaN;
-        const snoozedDue = Number.isFinite(snoozeAt) && snoozeAt <= now.getTime() && snoozeAt > now.getTime() - 90000;
+        const snoozedDue = Number.isFinite(snoozeAt) && snoozeAt <= now.getTime() && snoozeAt > now.getTime() - 5 * 60 * 1000;
         const occurrence = snoozedDue
           ? `snooze-${event.snoozedUntil}`
           : getDueEventOccurrence(event as Parameters<typeof getDueEventOccurrence>[0], now);
