@@ -683,7 +683,7 @@ async function startServer() {
       for (const media of mediaSnap.docs) {
         const url = String(media.data().url || '');
         const filename = url.split('/').pop() || '';
-        if (/^[a-zA-Z0-9_-]+\\.[a-zA-Z0-9]+$/.test(filename)) {
+        if (/^[a-zA-Z0-9_-]+[.][a-zA-Z0-9]+$/.test(filename)) {
           const filePath = path.resolve(UPLOAD_DIR, filename);
           if (filePath.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(filePath)) fs.unlinkSync(filePath);
         }
@@ -736,7 +736,7 @@ async function startServer() {
   // Cloud Scheduler should call this endpoint once per minute using REMINDER_CRON_SECRET.
   app.post('/api/internal/dispatch-reminders', express.json({ limit: '4kb' }), async (req, res) => {
     const expected = process.env.REMINDER_CRON_SECRET || '';
-    const supplied = String(req.headers.authorization || '').replace(/^Bearer\\s+/i, '');
+    const supplied = String(req.headers.authorization || '').replace(/^Bearer /i, '');
     if (!expected || supplied.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(expected))) {
       res.status(401).json({ error: 'Unauthorized scheduler request.' }); return;
     }
