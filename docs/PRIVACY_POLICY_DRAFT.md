@@ -39,7 +39,7 @@ The service uses authentication, access controls and security rules to restrict 
 
 ## 6. Your choices and deletion requests
 
-You may stop using connected Google Workspace features by disconnecting or revoking their Google permissions. For account deletion, data access or correction requests, contact **[ADD SUPPORT EMAIL]**. The operator must implement and test complete deletion of the user's profile, events, subcollections, uploaded media and relevant backups before promising that all data can be deleted immediately.
+You may stop using connected Google Workspace features by disconnecting or revoking their Google permissions. An in-app account deletion action is being added. It requires a recent sign-in and requests deletion of the account, owned events, shared-group membership, profile data and uploaded media. This flow must be tested against the production storage configuration, backups and any third-party providers before publication. For data access, correction or deletion support, contact **[ADD SUPPORT EMAIL]**.
 
 ## 7. Children
 
@@ -54,5 +54,5 @@ Material changes will be reflected in an updated policy with a new effective dat
 - Replace every placeholder with verified operator and contact details.
 - Confirm Firebase, hosting, Gemini and Twilio regions, retention and data-processing terms.
 - Confirm whether analytics, crash reporting, cookies or other SDKs are present in the production build.
-- Implement and test account deletion and data export before describing them as available.
+- Test account deletion end-to-end with the production storage configuration, and implement data export before describing it as available.
 - Publish this policy at a stable public HTTPS URL and use that URL in the app and Play Console.

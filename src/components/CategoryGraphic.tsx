@@ -70,6 +70,19 @@ export const CategoryGraphic: React.FC<CategoryGraphicProps> = ({ category, size
           <path d="M9 8h6M9 12h6M9 16h3.5" strokeLinecap="round" />
         </svg>
       )}
+      {category === 'shopping' && (
+        <svg className={iconClass} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path d="M3 4h2l2.2 11.2a2 2 0 0 0 2 1.6h8.6a2 2 0 0 0 1.9-1.5L21 8H6" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="10" cy="20" r="1" />
+          <circle cx="18" cy="20" r="1" />
+        </svg>
+      )}
+      {category === 'birthday' && (
+        <svg className={iconClass} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path d="M4 13h16v7H4zM3 20h18M8 13V9m8 4V9M8 9c-1.2-1.2 1.2-1.8 0-3m8 3c-1.2-1.2 1.2-1.8 0-3" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M12 13V7m0 0c-1.2-1.2 1.2-1.8 0-3" strokeLinecap="round" />
+        </svg>
+      )}
       {category === 'errands' && (
         <svg className={iconClass} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
           <path d="M5 10h14l-1.3 9H6.3L5 10Z" strokeLinejoin="round" />

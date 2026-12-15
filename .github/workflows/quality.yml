@@ -2,7 +2,7 @@ name: Quality checks
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
     branches: [main]
 
@@ -15,6 +15,11 @@ jobs:
         with:
           bun-version: latest
       - run: bun install --frozen-lockfile
+      - name: Enforce official product branding
+        run: |
+          ! grep -Rni "KinBell" --exclude-dir=.git --exclude='bun.lock' .
+          grep -q "Group Planner - Shared To Do Reminders" metadata.json
+          grep -q "Group Planner - Shared To Do Reminders" index.html
       - run: bun run test
       - run: bun run lint
       - run: bun run build
