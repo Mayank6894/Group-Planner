@@ -562,7 +562,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
         title: cleanTitle,
         assigneeUid: assignee?.uid || profile.uid,
         assigneeName: assignee?.displayName || profile.fullName,
-        dueTime: taskDueTime.trim().slice(0, 32),
+        dueTime: taskDueTime ? new Date(taskDueTime).toISOString() : '',
         completed: false,
         completedByUid: '',
         createdByUid: profile.uid,
