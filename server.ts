@@ -6,6 +6,8 @@ import { GoogleGenAI, Type } from '@google/genai';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
+import { getMessaging } from 'firebase-admin/messaging';
+import { getDueEventOccurrence, isTaskDueInWindow } from './src/utils/scheduling';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -199,6 +201,53 @@ async function startServer() {
     }
     socket.destroy();
   });
+
+  // Send push notifications only to users who opted in and still own a valid FCM token.
+  async function sendPushToUsers(uids: string[], title: string, body: string, eventId: string, dispatchId: string): Promise<number> {
+    if (!adminDb || !adminApp) return 0;
+    const tokenRecords: Array<{ uid: string; id: string; token: string }> = [];
+    for (const uid of [...new Set(uids)].slice(0, 25)) {
+      const userSnap = await adminDb.collection('users').doc(uid).get();
+      if (!userSnap.exists || userSnap.data()?.notificationsEnabled !== true) continue;
+      const tokenSnap = await adminDb.collection('users').doc(uid).collection('pushTokens').get();
+      for (const tokenDoc of tokenSnap.docs) {
+        const token = tokenDoc.data().token;
+        if (typeof token === 'string' && token.length > 30) tokenRecords.push({ uid, id: tokenDoc.id, token });
+      }
+    }
+    let delivered = 0;
+    const messaging = getMessaging(adminApp);
+    for (let i = 0; i < tokenRecords.length; i += 500) {
+      const chunk = tokenRecords.slice(i, i + 500);
+      const result = await messaging.sendEachForMulticast({
+        tokens: chunk.map((record) => record.token),
+        notification: { title, body },
+        data: { eventId, dispatchId, url: '/' },
+        webpush: { fcmOptions: { link: '/' }, notification: { tag: dispatchId, icon: '/pwa-192x192.png', badge: '/pwa-192x192.png' } },
+      });
+      delivered += result.successCount;
+      const invalid = result.responses.flatMap((response, index) =>
+        !response.success && ['messaging/registration-token-not-registered', 'messaging/invalid-registration-token'].includes(response.error?.code || '')
+          ? [chunk[index]]
+          : []
+      );
+      await Promise.all(invalid.map((record) =>
+        adminDb!.collection('users').doc(record.uid).collection('pushTokens').doc(record.id).delete()
+      ));
+    }
+    return delivered;
+  }
+
+  async function claimDispatch(dispatchId: string, data: Record<string, unknown>): Promise<boolean> {
+    if (!adminDb) return false;
+    const ref = adminDb.collection('notificationDispatches').doc(dispatchId);
+    return adminDb.runTransaction(async (tx) => {
+      const existing = await tx.get(ref);
+      if (existing.exists) return false;
+      tx.create(ref, { ...data, status: 'sending', createdAt: Date.now() });
+      return true;
+    });
+  }
 
   // Connected WebSocket clients per UID
   const clientsByUid = new Map<string, Set<WebSocket>>();
@@ -498,6 +547,118 @@ async function startServer() {
     res.setHeader('Content-Length', String(total));
     res.setHeader('Content-Type', contentType);
     fs.createReadStream(resolvedPath).pipe(res);
+  });
+
+  // Register and revoke browser push tokens. Tokens are stored server-side only.
+  app.post('/api/push/register', express.json({ limit: '8kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (!adminDb || token.length < 30 || token.length > 4096) {
+      res.status(400).json({ error: 'Invalid push token.' }); return;
+    }
+    try {
+      const tokenId = crypto.createHash('sha256').update(token).digest('hex');
+      await adminDb.collection('users').doc(req.authUid!).collection('pushTokens').doc(tokenId).set({
+        token, updatedAt: Date.now(), userAgent: String(req.headers['user-agent'] || '').slice(0, 300),
+      }, { merge: true });
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Push token registration failed:', error);
+      res.status(503).json({ error: 'Could not enable push notifications.' });
+    }
+  });
+
+  app.post('/api/push/unregister', express.json({ limit: '8kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (!adminDb || token.length < 30 || token.length > 4096) {
+      res.status(400).json({ error: 'Invalid push token.' }); return;
+    }
+    try {
+      const tokenId = crypto.createHash('sha256').update(token).digest('hex');
+      await adminDb.collection('users').doc(req.authUid!).collection('pushTokens').doc(tokenId).delete();
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Push token removal failed:', error);
+      res.status(503).json({ error: 'Could not update push notification settings.' });
+    }
+  });
+
+  // Cloud Scheduler should call this endpoint once per minute using REMINDER_CRON_SECRET.
+  app.post('/api/internal/dispatch-reminders', express.json({ limit: '4kb' }), async (req, res) => {
+    const expected = process.env.REMINDER_CRON_SECRET || '';
+    const supplied = String(req.headers.authorization || '').replace(/^Bearer\\s+/i, '');
+    if (!expected || supplied.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(expected))) {
+      res.status(401).json({ error: 'Unauthorized scheduler request.' }); return;
+    }
+    if (!adminDb || !adminApp) { res.status(503).json({ error: 'Reminder scheduler is not configured.' }); return; }
+    const now = new Date();
+    let scannedEvents = 0;
+    let dispatches = 0;
+    let delivered = 0;
+    try {
+      const eventSnap = await adminDb.collection('events').where('status', '==', 'active').limit(500).get();
+      for (const eventDoc of eventSnap.docs) {
+        scannedEvents += 1;
+        const event = eventDoc.data();
+        const eventId = eventDoc.id;
+        const members: string[] = Array.isArray(event.participantIds)
+          ? event.participantIds.filter((uid: unknown): uid is string => typeof uid === 'string')
+          : [];
+        if (members.length === 0) continue;
+
+        const snoozeAt = typeof event.snoozedUntil === 'string' ? Date.parse(event.snoozedUntil) : NaN;
+        const snoozedDue = Number.isFinite(snoozeAt) && snoozeAt <= now.getTime() && snoozeAt > now.getTime() - 90000;
+        const occurrence = snoozedDue
+          ? `snooze-${event.snoozedUntil}`
+          : getDueEventOccurrence(event, now);
+        if (occurrence) {
+          const dispatchId = crypto.createHash('sha256').update(`event:${eventId}:${occurrence}`).digest('hex').slice(0, 40);
+          if (await claimDispatch(dispatchId, { eventId, kind: 'event', occurrence })) {
+            try {
+              const count = await sendPushToUsers(
+                members,
+                event.title || 'Group Planner reminder',
+                `Scheduled for ${String(event.reminderTime || '')}.`,
+                eventId,
+                dispatchId
+              );
+              delivered += count;
+              dispatches += 1;
+              await adminDb.collection('notificationDispatches').doc(dispatchId).update({ status: 'sent', delivered: count, sentAt: Date.now() });
+            } catch (error) {
+              await adminDb.collection('notificationDispatches').doc(dispatchId).delete();
+              throw error;
+            }
+          }
+        }
+
+        const taskSnap = await eventDoc.ref.collection('tasks').limit(200).get();
+        for (const taskDoc of taskSnap.docs) {
+          const task = taskDoc.data();
+          if (!isTaskDueInWindow(task, now) || typeof task.assigneeUid !== 'string' || !members.includes(task.assigneeUid)) continue;
+          const dispatchId = crypto.createHash('sha256').update(`task:${eventId}:${taskDoc.id}:${task.dueTime}`).digest('hex').slice(0, 40);
+          if (!(await claimDispatch(dispatchId, { eventId, taskId: taskDoc.id, kind: 'task', dueTime: task.dueTime }))) continue;
+          try {
+            const count = await sendPushToUsers(
+              [task.assigneeUid],
+              `Task due: ${task.title || 'Your task'}`,
+              `This task is due in ${event.title || 'your group'}.`,
+              eventId,
+              dispatchId
+            );
+            delivered += count;
+            dispatches += 1;
+            await adminDb.collection('notificationDispatches').doc(dispatchId).update({ status: 'sent', delivered: count, sentAt: Date.now() });
+          } catch (error) {
+            await adminDb.collection('notificationDispatches').doc(dispatchId).delete();
+            throw error;
+          }
+        }
+      }
+      res.json({ ok: true, scannedEvents, dispatches, delivered });
+    } catch (error) {
+      console.error('Reminder dispatch failed:', error);
+      res.status(503).json({ error: 'Reminder dispatch failed. Check server logs.' });
+    }
   });
 
   // ============================================================================
