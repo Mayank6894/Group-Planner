@@ -70,15 +70,17 @@ const adminDb = adminApp ? getFirestore(adminApp) : null;
 interface AuthenticatedRequest extends Request {
   authUid?: string;
   authEmail?: string;
+  authTime?: number;
 }
 
-async function verifyBearerToken(token: string): Promise<{ uid: string; email: string } | null> {
+async function verifyBearerToken(token: string): Promise<{ uid: string; email: string; authTime: number } | null> {
   if (!adminApp || !token) return null;
   try {
     const decoded = await getAuth(adminApp).verifyIdToken(token);
     return {
       uid: decoded.uid,
       email: typeof decoded.email === 'string' ? decoded.email : '',
+      authTime: Number(decoded.auth_time || 0),
     };
   } catch {
     return null;
@@ -99,6 +101,7 @@ async function requireFirebaseAuth(req: AuthenticatedRequest, res: Response, nex
   }
   req.authUid = verified.uid;
   req.authEmail = verified.email;
+  req.authTime = verified.authTime;
   next();
 }
 
@@ -547,6 +550,78 @@ async function startServer() {
     res.setHeader('Content-Length', String(total));
     res.setHeader('Content-Type', contentType);
     fs.createReadStream(resolvedPath).pipe(res);
+  });
+
+  // Account deletion requires a recent sign-in and removes owned/shared data before deleting Auth.
+  app.post('/api/account/delete', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    if (!adminDb || !adminApp) { res.status(503).json({ error: 'Account deletion service is unavailable.' }); return; }
+    if (!req.authTime || Date.now() / 1000 - req.authTime > 300) {
+      res.status(401).json({ error: 'For security, sign out and sign in again before deleting your account.' }); return;
+    }
+    const uid = req.authUid!;
+    try {
+      const ownedEvents = await adminDb.collection('events').where('ownerId', '==', uid).get();
+      for (const eventDoc of ownedEvents.docs) {
+        const media = await eventDoc.ref.collection('media').get();
+        for (const item of media.docs) {
+          const filename = String(item.data().url || '').split('/').pop() || '';
+          if (/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(filename)) {
+            const filePath = path.resolve(UPLOAD_DIR, filename);
+            if (filePath.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+          }
+        }
+        const invites = await adminDb.collection('invites').where('eventId', '==', eventDoc.id).get();
+        await Promise.all(invites.docs.map((item) => item.ref.delete()));
+        await adminDb.recursiveDelete(eventDoc.ref);
+      }
+
+      const joinedEvents = await adminDb.collection('events').where('participantIds', 'array-contains', uid).get();
+      for (const eventDoc of joinedEvents.docs) {
+        const event = eventDoc.data();
+        if (event.ownerId === uid) continue;
+        const members = Array.isArray(event.participantIds) ? event.participantIds.filter((member: string) => member !== uid) : [];
+        await eventDoc.ref.update({ participantIds: members, updatedAt: new Date() });
+        await eventDoc.ref.collection('participants').doc(uid).delete();
+        const tasks = await eventDoc.ref.collection('tasks').where('assigneeUid', '==', uid).get();
+        await Promise.all(tasks.docs.map((task) => task.ref.update({
+          assigneeUid: String(event.ownerId || ''),
+          assigneeName: String(event.ownerName || 'Organizer'),
+          updatedAt: new Date(),
+        })));
+        const expenses = await eventDoc.ref.collection('expenses').get();
+        await Promise.all(expenses.docs.map((expense) => {
+          const data = expense.data();
+          const split = Array.isArray(data.splitAmongUids) ? data.splitAmongUids.filter((member: string) => member !== uid) : [];
+          const settled = Array.isArray(data.settledUids) ? data.settledUids.filter((member: string) => member !== uid) : [];
+          return expense.ref.update({ splitAmongUids: split.length ? split : [String(event.ownerId || '')], settledUids: settled, updatedAt: new Date() });
+        }));
+      }
+
+      const uploadedMedia = await adminDb.collectionGroup('media').where('uploadedByUid', '==', uid).get();
+      for (const item of uploadedMedia.docs) {
+        const filename = String(item.data().url || '').split('/').pop() || '';
+        if (/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(filename)) {
+          const filePath = path.resolve(UPLOAD_DIR, filename);
+          if (filePath.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        }
+        await item.ref.delete();
+      }
+
+      const invites = await adminDb.collection('invites').where('inviterId', '==', uid).get();
+      await Promise.all(invites.docs.map((item) => item.ref.delete()));
+      const acceptedInvites = await adminDb.collection('invites').where('acceptedByUid', '==', uid).get();
+      await Promise.all(acceptedInvites.docs.map((item) => item.ref.delete()));
+      const sentNotifications = await adminDb.collectionGroup('notifications').where('senderUid', '==', uid).get();
+      await Promise.all(sentNotifications.docs.map((item) => item.ref.delete()));
+
+      await adminDb.recursiveDelete(adminDb.collection('users').doc(uid));
+      await adminDb.collection('userPublic').doc(uid).delete().catch(() => undefined);
+      await getAuth(adminApp).deleteUser(uid);
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Account deletion failed:', error);
+      res.status(503).json({ error: 'Account data could not be fully deleted. Please contact support before retrying.' });
+    }
   });
 
   // Keep event membership and participant records in sync when a member leaves.
