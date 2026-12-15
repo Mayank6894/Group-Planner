@@ -70,19 +70,23 @@ export function getDueEventOccurrence(event: ScheduledEventLike, now: Date): str
   if (!/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(event.reminderTime)) return null;
   const [hour, minute] = event.reminderTime.split(':').map(Number);
   const lead = Math.max(0, Math.min(1440, Number(event.notifyBeforeMinutes) || 0));
-  let target = hour * 60 + minute - lead;
-  let occurrenceDate = clock.date;
-  if (target < 0) {
-    target += 1440;
-    occurrenceDate = addDateDays(clock.date, 1);
+  const [year, month, day] = clock.date.split('-').map(Number);
+  const nowWall = Date.UTC(year, month - 1, day, clock.hour, clock.minute);
+  for (const dayOffset of [0, 1]) {
+    const occurrenceDate = addDateDays(clock.date, dayOffset);
+    if (event.lastCompletedDate === occurrenceDate) continue;
+    const [eventYear, eventMonth, eventDay] = occurrenceDate.split('-').map(Number);
+    const weekday = new Date(Date.UTC(eventYear, eventMonth - 1, eventDay)).getUTCDay();
+    if (!occursOn(event, occurrenceDate, weekday)) continue;
+    const reminderWall = Date.UTC(eventYear, eventMonth - 1, eventDay, hour, minute);
+    const triggerWall = reminderWall - lead * 60000;
+    const elapsed = nowWall - triggerWall;
+    if (elapsed >= 0 && elapsed <= 5 * 60000) return occurrenceDate;
   }
-  if (clock.hour * 60 + clock.minute !== target) return null;
-  if (event.lastCompletedDate === occurrenceDate) return null;
-  const weekdayDate = new Date(`${occurrenceDate}T00:00:00Z`).getUTCDay();
-  return occursOn(event, occurrenceDate, weekdayDate) ? occurrenceDate : null;
+  return null;
 }
 
-export function isTaskDueInWindow(task: ScheduledTaskLike, now: Date, windowMs = 90000): boolean {
+export function isTaskDueInWindow(task: ScheduledTaskLike, now: Date, windowMs = 5 * 60 * 1000): boolean {
   if (task.completed || !task.dueTime) return false;
   const dueAt = Date.parse(task.dueTime);
   return Number.isFinite(dueAt) && dueAt <= now.getTime() && dueAt > now.getTime() - windowMs;
