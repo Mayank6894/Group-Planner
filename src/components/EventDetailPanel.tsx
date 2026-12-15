@@ -1563,7 +1563,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
                 <div key={task.id} className="px-4 py-3 flex items-center justify-between gap-3 bg-white">
                   <button
                     type="button"
-                    disabled={isViewer}
+                    disabled={isViewer || task.assigneeUid !== profile.uid}
                     onClick={() => void handleToggleTask(task)}
                     className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer disabled:cursor-default"
                   >
