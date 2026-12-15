@@ -21,7 +21,7 @@ This checklist tracks release work; a checked item should be marked complete onl
 - [ ] Deploy a Cloud Scheduler job to call the dispatcher every minute and verify delivery in production.
 - [x] Add FCM token registration, foreground handling and a background messaging service worker.
 - [ ] Configure VAPID credentials, Firebase Cloud Messaging and production service-worker delivery.
-- [ ] Add delivery deduplication, snooze/reschedule handling, timezone policy and notification preferences.
+- [x] Add Firestore-backed delivery deduplication, snooze handling, event timezone policy and user notification preferences.
 - [ ] Test delivery with the app closed, device offline, browser suspended and across timezones.
 - **Important:** Background delivery code is present, but closed-app reminders are not production-ready until VAPID, FCM, Cloud Scheduler and hosting secrets are configured and end-to-end tested.
 
