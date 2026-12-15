@@ -30,7 +30,7 @@ test('applies lead time and weekly recurrence', () => {
 
 test('supports a reminder lead time crossing midnight', () => {
   const event = { ...base, reminderTime: '00:10', notifyBeforeMinutes: 15, startDate: '2026-12-16' };
-  assert.equal(getDueEventOccurrence(event, new Date('2026-12-15T18:55:00.000Z')), '2026-12-16');
+  assert.equal(getDueEventOccurrence(event, new Date('2026-12-15T18:25:00.000Z')), '2026-12-16');
 });
 
 test('task due window avoids early, completed and stale notifications', () => {
