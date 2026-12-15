@@ -275,7 +275,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
               </div>
 
               <h1 className="mt-5 text-2xl sm:text-3xl font-semibold tracking-tight text-[#1A2421] leading-snug">
-                Group Planner — Shared To Do Reminders
+                Group Planner - Shared To Do Reminders
               </h1>
               <p className="mt-3 text-sm text-[#4F625B] leading-relaxed">
                 Built for family &amp; friends, office teams, travel trips, daily medicine schedules, insurance agents, and schools — with shared calendars, assigned tasks, expense splits, and media context.
