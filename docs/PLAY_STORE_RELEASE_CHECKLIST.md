@@ -30,7 +30,8 @@ This checklist tracks release work; a checked item should be marked complete onl
 
 ## Phase 4 — Product features
 - [ ] Complete birthday/anniversary and shopping/list workflows if included in the final product scope.
-- [ ] Add task due-time notifications and recurring task support.
+- [x] Add structured task due date/time input and in-app alerts while the event detail screen remains open.
+- [ ] Add background task due-time notifications and recurring task support.
 - [ ] Add timezone-aware schedules and event pagination.
 - [ ] Test invitations, role changes, expense splits, media and Google Workspace flows end-to-end.
 
