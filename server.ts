@@ -374,7 +374,7 @@ async function startServer() {
 
   app.post('/api/otp/verify', express.json({ limit: '16kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     const uid = req.authUid!;
-    const mobile = (typeof req.body?.mobileNumber === 'string' ? req.body.mobileNumber.trim() : '').replace(/[\\s\\-()]/g, '');
+    const mobile = (typeof req.body?.mobileNumber === 'string' ? req.body.mobileNumber.trim() : '').replace(/[\s()-]/g, '');
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
     if (!/^[0-9]{6}$/.test(code)) { res.status(400).json({ error: 'Enter the 6-digit OTP code.' }); return; }
     const otpPepper = process.env.OTP_HASH_SECRET || process.env.TWILIO_AUTH_TOKEN || '';
