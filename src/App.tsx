@@ -174,7 +174,7 @@ export default function App() {
       }
     });
     return unsub;
-  }, []););
+  }, []);
 
   // User Profile listener
   useEffect(() => {
