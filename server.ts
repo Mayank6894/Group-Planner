@@ -410,7 +410,7 @@ async function startServer() {
       }
       const auth = getAuth(adminApp);
       const user = await auth.getUser(uid);
-      await auth.setCustomUserClaims(uid, { ...(user.customClaims || {}), phone_verified: true, phone_number: mobile });
+      await auth.setCustomUserClaims(uid, { ...(user.customClaims || {}), phone_verified: true, verified_mobile: mobile });
       res.json({ verified: true, verifiedAt: new Date().toISOString(), refreshToken: true });
     } catch (error) {
       console.error('OTP verify error:', error);
