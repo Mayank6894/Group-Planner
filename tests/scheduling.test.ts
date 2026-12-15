@@ -44,6 +44,12 @@ test('supports a reminder lead time crossing midnight', () => {
   assert.equal(getDueEventOccurrence(event, new Date('2026-12-15T18:25:00.000Z')), '2026-12-16');
 });
 
+test('supports annual birthday and anniversary reminders', () => {
+  const birthday = { ...base, startDate: '2020-12-15', scheduleType: 'yearly' as const };
+  assert.equal(getDueEventOccurrence(birthday, new Date('2026-12-15T03:30:00.000Z')), '2026-12-15');
+  assert.equal(getDueEventOccurrence(birthday, new Date('2026-12-16T03:30:00.000Z')), null);
+});
+
 test('task due window avoids early, completed and stale notifications', () => {
   const now = new Date('2026-12-15T03:30:00.000Z');
   assert.equal(isTaskDueInWindow({ dueTime: '2026-12-15T03:29:30.000Z', completed: false }, now), true);
