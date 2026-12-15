@@ -549,6 +549,82 @@ async function startServer() {
     fs.createReadStream(resolvedPath).pipe(res);
   });
 
+  // Keep event membership and participant records in sync when a member leaves.
+  app.post('/api/events/:eventId/leave', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const eventId = String(req.params.eventId || '');
+    if (!adminDb || !/^[a-zA-Z0-9_-]{1,128}$/.test(eventId)) { res.status(400).json({ error: 'Invalid event ID.' }); return; }
+    try {
+      const eventRef = adminDb.collection('events').doc(eventId);
+      const result = await adminDb.runTransaction(async (tx) => {
+        const eventSnap = await tx.get(eventRef);
+        if (!eventSnap.exists) return 'missing';
+        const event = eventSnap.data()!;
+        if (event.ownerId === req.authUid) return 'owner';
+        const members: string[] = Array.isArray(event.participantIds) ? event.participantIds : [];
+        if (!members.includes(req.authUid!)) return 'not-member';
+        tx.update(eventRef, { participantIds: members.filter((uid) => uid !== req.authUid), updatedAt: new Date() });
+        tx.delete(eventRef.collection('participants').doc(req.authUid!));
+        return 'left';
+      });
+      if (result === 'missing') { res.status(404).json({ error: 'Event not found.' }); return; }
+      if (result === 'owner') { res.status(400).json({ error: 'The organizer cannot leave their own event. Delete the event or transfer ownership first.' }); return; }
+      if (result === 'not-member') { res.status(403).json({ error: 'You are not a member of this event.' }); return; }
+
+      const taskSnap = await eventRef.collection('tasks').where('assigneeUid', '==', req.authUid).get();
+      const eventData = (await eventRef.get()).data();
+      await Promise.all(taskSnap.docs.map((task) => task.ref.update({
+        assigneeUid: String(eventData?.ownerId || ''),
+        assigneeName: String(eventData?.ownerName || 'Organizer'),
+        updatedAt: new Date(),
+      })));
+      const expenseSnap = await eventRef.collection('expenses').get();
+      await Promise.all(expenseSnap.docs.map((expenseDoc) => {
+        const expense = expenseDoc.data();
+        const split = Array.isArray(expense.splitAmongUids) ? expense.splitAmongUids.filter((uid: string) => uid !== req.authUid) : [];
+        const settled = Array.isArray(expense.settledUids) ? expense.settledUids.filter((uid: string) => uid !== req.authUid) : [];
+        return expenseDoc.ref.update({
+          splitAmongUids: split.length ? split : [String(eventData?.ownerId || '')],
+          settledUids: settled,
+          updatedAt: new Date(),
+        });
+      }));
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Leave event failed:', error);
+      res.status(503).json({ error: 'Could not leave this event right now.' });
+    }
+  });
+
+  // Recursively remove an event and its subcollections; deleting a parent alone leaves orphaned data.
+  app.post('/api/events/:eventId/delete', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const eventId = String(req.params.eventId || '');
+    if (!adminDb || !/^[a-zA-Z0-9_-]{1,128}$/.test(eventId)) { res.status(400).json({ error: 'Invalid event ID.' }); return; }
+    try {
+      const eventRef = adminDb.collection('events').doc(eventId);
+      const eventSnap = await eventRef.get();
+      if (!eventSnap.exists) { res.status(404).json({ error: 'Event not found.' }); return; }
+      if (eventSnap.data()?.ownerId !== req.authUid) { res.status(403).json({ error: 'Only the organizer can delete this event.' }); return; }
+      const mediaSnap = await eventRef.collection('media').get();
+      for (const media of mediaSnap.docs) {
+        const url = String(media.data().url || '');
+        const filename = url.split('/').pop() || '';
+        if (/^[a-zA-Z0-9_-]+\\.[a-zA-Z0-9]+$/.test(filename)) {
+          const filePath = path.resolve(UPLOAD_DIR, filename);
+          if (filePath.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        }
+      }
+      const inviteSnap = await adminDb.collection('invites').where('eventId', '==', eventId).get();
+      await Promise.all(inviteSnap.docs.map((invite) => invite.ref.delete()));
+      const dispatchSnap = await adminDb.collection('notificationDispatches').where('eventId', '==', eventId).get();
+      await Promise.all(dispatchSnap.docs.map((dispatch) => dispatch.ref.delete()));
+      await adminDb.recursiveDelete(eventRef);
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Event recursive deletion failed:', error);
+      res.status(503).json({ error: 'Could not completely delete this event. Please try again.' });
+    }
+  });
+
   // Register and revoke browser push tokens. Tokens are stored server-side only.
   app.post('/api/push/register', express.json({ limit: '8kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
