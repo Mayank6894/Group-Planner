@@ -404,7 +404,7 @@ async function startServer() {
         tx.delete(ref);
         return { verified: true as const };
       });
-      if (!verification.verified) {
+      if (!('verified' in verification)) {
         res.status(verification.status || 400).json({ error: verification.error || 'OTP verification failed.' });
         return;
       }
