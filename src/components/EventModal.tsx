@@ -211,7 +211,7 @@ export const EventModal: React.FC<EventModalProps> = ({
     if (parsed.reminderTime && VALIDATION_LIMITS.TIME_PATTERN.test(parsed.reminderTime)) {
       setReminderTime(parsed.reminderTime);
     }
-    if (parsed.scheduleType === 'once' || parsed.scheduleType === 'daily' || parsed.scheduleType === 'weekly') {
+    if (parsed.scheduleType === 'once' || parsed.scheduleType === 'daily' || parsed.scheduleType === 'weekly' || parsed.scheduleType === 'yearly') {
       setScheduleType(parsed.scheduleType);
     }
     if (Array.isArray(parsed.repeatDays)) {
@@ -498,6 +498,8 @@ export const EventModal: React.FC<EventModalProps> = ({
           reminderTime,
           scheduleType,
           repeatDays: scheduleType === 'weekly' ? repeatDays : [],
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
           notifyBeforeMinutes,
           snoozeDefaultMinutes,
           soundEnabled,
@@ -943,6 +945,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                   <option value="once">One-time reminder</option>
                   <option value="daily">Daily at this time</option>
                   <option value="weekly">Weekly on selected days</option>
+                  <option value="yearly">Every year (birthdays & anniversaries)</option>
                 </select>
               </div>
             </div>
