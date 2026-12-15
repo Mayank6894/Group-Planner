@@ -116,6 +116,11 @@ function rateLimitAi(req: AuthenticatedRequest, res: Response, next: NextFunctio
     return;
   }
   bucket.count += 1;
+  if (aiRateBuckets.size > 10000) {
+    for (const [key, value] of aiRateBuckets) {
+      if (now - value.startedAt >= 600000) aiRateBuckets.delete(key);
+    }
+  }
   next();
 }
 
@@ -499,7 +504,7 @@ async function startServer() {
   // ============================================================================
 
   // 1. Parse Natural Language / Hinglish / Voice transcript into structured Reminder
-  app.post('/api/ai/parse-reminder', express.json({ limit: '24kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/ai/parse-reminder', express.json({ limit: '24kb' }), requireFirebaseAuth, rateLimitAi, async (req: AuthenticatedRequest, res) => {
     if (!ai) {
       res.status(503).json({ error: 'Gemini AI key is not configured yet. Please check Settings > Secrets.' });
       return;
@@ -551,8 +556,8 @@ async function startServer() {
   // 2. Transcribe Voice Note to Text (gemini-3.5-transcribe)
   app.post(
     '/api/ai/transcribe',
-    express.raw({ type: '*/*', limit: '10mb' }),
     requireFirebaseAuth,
+    express.raw({ type: '*/*', limit: '10mb' }),
     rateLimitAi,
     async (req: AuthenticatedRequest, res) => {
       if (!ai) {
@@ -599,7 +604,7 @@ async function startServer() {
   );
 
   // 3. Text-to-Speech Read-Aloud Briefing (gemini-3.8-flash-lite-tts via v1beta)
-  app.post('/api/ai/tts', express.json({ limit: '16kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/ai/tts', express.json({ limit: '16kb' }), requireFirebaseAuth, rateLimitAi, async (req: AuthenticatedRequest, res) => {
     if (!ttsAi) {
       res.status(503).json({ error: 'Gemini AI key is not configured yet. Please check Settings > Secrets.' });
       return;
@@ -649,7 +654,7 @@ async function startServer() {
   });
 
   // 4. Smart Checklist, Itinerary, Policy Follow-Up & Message Draft Generator
-  app.post('/api/ai/generate-plan', express.json({ limit: '24kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/ai/generate-plan', express.json({ limit: '24kb' }), requireFirebaseAuth, rateLimitAi, async (req: AuthenticatedRequest, res) => {
     if (!ai) {
       res.status(503).json({ error: 'Gemini AI key is not configured yet. Please check Settings > Secrets.' });
       return;
@@ -687,7 +692,7 @@ async function startServer() {
   });
 
   // 5. Group Planner AI Assistant & Daily Digest
-  app.post('/api/ai/assistant', express.json({ limit: '48kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/ai/assistant', express.json({ limit: '48kb' }), requireFirebaseAuth, rateLimitAi, async (req: AuthenticatedRequest, res) => {
     if (!ai) {
       res.status(503).json({ error: 'Gemini AI key is not configured yet. Please check Settings > Secrets.' });
       return;
