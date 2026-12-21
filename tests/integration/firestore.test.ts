@@ -68,3 +68,17 @@ test('permanent group event creates approved participants and prevents membershi
   await assertFails(updateDoc(doc(guest,'events','event'),{snoozedUntil:'2026-12-21T12:00:00Z',updatedAt:serverTimestamp()}));
   await assertSucceeds(getDoc(doc(owner,'events','event','memberStates','guest')));
 });
+test('server media registry prevents creating metadata for another event or uploader', async () => {
+  await createEvent();
+  await env.withSecurityRulesDisabled(async c => {
+    for (const [id,eventId,uploadedByUid] of [['legit.jpg','event','owner'],['other.jpg','other','owner'],['foreign.jpg','event','guest']]) {
+      await setDoc(doc(c.firestore(),'mediaUploads',id),{eventId,uploadedByUid});
+    }
+  });
+  const owner=db('owner');
+  const media=(file:string)=>({kind:'photo',fileName:file,mimeType:'image/jpeg',url:'/api/media/'+file,caption:'',sizeBytes:100,uploadedByUid:'owner',uploadedByName:'Owner',createdAt:serverTimestamp()});
+  await assertSucceeds(setDoc(doc(owner,'events','event','media','legit'),media('legit.jpg')));
+  for (const file of ['other.jpg','foreign.jpg','missing.jpg']) {
+    await assertFails(setDoc(doc(owner,'events','event','media','fake'),media(file)));
+  }
+});

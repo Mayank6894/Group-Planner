@@ -693,12 +693,12 @@ service cloud.firestore {
         allow create: if isValidId(eventId) && isValidId(mediaId) && isVerifiedUser()
           && isValidMedia(incoming())
           && canUploadMedia(eventId)
+          && get(/databases/$(database)/documents/mediaUploads/$(incoming().url.split('/')[3])).data.eventId == eventId
+          && get(/databases/$(database)/documents/mediaUploads/$(incoming().url.split('/')[3])).data.uploadedByUid == request.auth.uid
           && incoming().uploadedByUid == request.auth.uid
           && incoming().createdAt == request.time;
         allow update: if false;
-        allow delete: if isValidId(eventId) && isValidId(mediaId) && (
-          isEventOrganizer(eventId) || existing().uploadedByUid == request.auth.uid
-        );
+        allow delete: if false;
       }
 
       // Subcollection: Domain & Medicine Logs

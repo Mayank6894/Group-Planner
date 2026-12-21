@@ -11,3 +11,9 @@ uploads/
 .android-signing/
 *.jks
 *.keystore
+
+android/.gradle/
+android/local.properties
+
+# Vite PWA development assets
+dev-dist/

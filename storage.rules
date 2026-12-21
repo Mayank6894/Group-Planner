@@ -1,0 +1,9 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // All media access uses authenticated server endpoints and private bucket IAM.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

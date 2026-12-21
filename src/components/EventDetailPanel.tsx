@@ -987,7 +987,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
 
   const handleDeleteMedia = async (mediaId: string) => {
     try {
-      await deleteDoc(doc(db, 'events', event.id, 'media', mediaId));
+      await groupApi(`/api/events/${event.id}/media/${mediaId}/delete`,{});
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `events/${event.id}/media/${mediaId}`);
     }

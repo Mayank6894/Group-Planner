@@ -45,6 +45,7 @@ import { EventDetailPanel } from './components/EventDetailPanel';
 import { EventModal } from './components/EventModal';
 import { isQuietTime } from './utils/scheduling';
 import { isSharedReminder, personalReminder, updateMemberReminder } from './services/memberState';
+import { SponsorCard } from './components/SponsorCard';
 import { GroupsView } from './components/GroupsView';
 import { GuideModal } from './components/GuideModal';
 import { InviteJoinBanner } from './components/InviteJoinBanner';
@@ -54,7 +55,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuickTemplates } from './components/QuickTemplates';
 import type { ReminderTemplate } from './components/QuickTemplates';
 import { WorkspaceSyncModal } from './components/WorkspaceSyncModal';
-import { auth, db, handleFirestoreError, OperationType, signOutWorkspace } from './firebase';
+import { auth, db, handleFirestoreError, OperationType, signOutWorkspace, signInWithGoogle } from './firebase';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import type { ParsedAiReminder } from './services/aiTools';
 import { CATEGORY_ACCENTS, CATEGORY_LABELS } from './types';
@@ -114,6 +115,8 @@ export default function App() {
   const [showGuide, setShowGuide] = useState(false);
   const [showAiDrawer, setShowAiDrawer] = useState(false);
   const [showSyncModal, setShowSyncModal] = useState(false);
+  const [pushReady,setPushReady]=useState(false);
+  const [accountDeleted,setAccountDeleted]=useState(false);
   const [showQuietSettings,setShowQuietSettings]=useState(false);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
@@ -324,7 +327,7 @@ export default function App() {
     let active = true;
     let stopForegroundListener: () => void = () => {};
     if (profile.notificationsEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      void registerPushNotifications().catch((error) => {
+      void registerPushNotifications().then(token=>{if(active)setPushReady(Boolean(token));}).catch((error) => {
         console.warn('Push notification registration unavailable:', error);
       });
       void listenForForegroundPush((title, body) => {
@@ -334,6 +337,7 @@ export default function App() {
         else stop();
       }).catch(() => undefined);
     } else if (!profile.notificationsEnabled) {
+      setPushReady(false);
       void unregisterPushNotifications().catch(() => undefined);
     }
     return () => {
@@ -361,7 +365,7 @@ export default function App() {
             triggeredSlotKeysRef.current.add(slotKey);
             setActiveAlertEvent(evt);
             if (evt.soundEnabled) playGentleChime();
-            void showSystemNotification(
+            if(!pushReady) void showSystemNotification(
               evt.title,
               `${CATEGORY_LABELS[evt.category]} · Scheduled for ${formatTime12h(evt.reminderTime)}`,
               slotKey
@@ -374,7 +378,7 @@ export default function App() {
     checkDueReminders();
     const interval = setInterval(checkDueReminders, 15000);
     return () => clearInterval(interval);
-  }, [events, profile, phoneClaimVerified]);
+  }, [events, profile, phoneClaimVerified,pushReady]);
 
   const filteredEvents = useMemo(() => {
     return events.filter((evt) => {
@@ -464,6 +468,7 @@ export default function App() {
       const result = await response.json() as { error?: string };
       if (!response.ok) throw new Error(result.error || 'Account deletion failed.');
       await signOutWorkspace();
+      setAccountDeleted(true);
     } catch (error) {
       window.alert(error instanceof Error ? error.message : 'Account deletion failed.');
     }
@@ -597,6 +602,10 @@ export default function App() {
     );
   }
 
+  if (new URLSearchParams(location.search).get('deleteAccount')==='1') {
+    return <main className="max-w-lg mx-auto p-6 space-y-4"><h1 className="text-2xl font-bold">Delete your Group Planner account</h1>
+      {accountDeleted?<p role="status">Your account deletion completed.</p>:<><p>Sign in with the account you want to delete. This permanently deletes your profile, owned reminders and associated data, and removes you from shared groups.</p>{firebaseUser?<button className="bg-red-700 text-white rounded-xl px-4 py-2" onClick={()=>void handleDeleteAccount()}>Delete account and data</button>:<button className="bg-[#2D6A5E] text-white rounded-xl px-4 py-2" onClick={()=>void signInWithGoogle().catch(e=>window.alert(e.message))}>Sign in to delete account</button>}</>}<a className="underline text-sm" href="/">Return to Group Planner</a></main>;
+  }
   if (!firebaseUser || !profile || !profile.otpVerified || !phoneClaimVerified) {
     return (
       <OnboardingFlow
@@ -801,6 +810,8 @@ export default function App() {
                     <PWAInstallButton variant="menu" />
 
                     <button type="button" className="w-full text-left px-3 py-2 text-sm" onClick={()=>{setShowQuietSettings(true);setShowAccountMenu(false);}}>Quiet hours</button>
+                    <a href="/privacy" className="block px-3 py-2 text-sm">Privacy policy</a>
+                    <button type="button" className="w-full text-left px-3 py-2 text-sm" onClick={async()=>{try{const token=await auth.currentUser?.getIdToken();const response=await fetch('/api/account/export',{headers:{Authorization:'Bearer '+token}});if(!response.ok)throw new Error('Unable to export data.');const url=URL.createObjectURL(await response.blob());const a=document.createElement('a');a.href=url;a.download='group-planner-data.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){window.alert('Could not export your data.');}}}>Export my data</button>
                     <button
                       type="button"
                       onClick={() => void signOutWorkspace()}
@@ -993,6 +1004,7 @@ export default function App() {
         {/* MAIN VIEW 1: REMINDERS & DETAIL SPLIT */}
         {activeView === 'reminders' && (
           <div className="space-y-5">
+            <SponsorCard category={categoryFilter}/>
             {/* Compact Daily Progress & Routine Streak Strip */}
             {events.length > 0 && (
               <div className="rounded-2xl bg-white border border-[#DDE5DF] px-4 py-3 flex flex-wrap items-center justify-between gap-4">

@@ -1,0 +1,45 @@
+plugins { id 'com.android.application' }
+
+def origin = providers.environmentVariable("GROUP_PLANNER_ORIGIN").orNull
+if (!origin) throw new GradleException("GROUP_PLANNER_ORIGIN must be the deployed HTTPS web origin")
+def uri = new URI(origin)
+if (uri.scheme != 'https' || !uri.host || uri.userInfo || uri.query || uri.fragment || (uri.path && uri.path != '/')) {
+    throw new GradleException("Use an HTTPS origin without a path, query or fragment")
+}
+def canonicalOrigin = "https://${uri.authority}"
+def applicationPackage = 'com.mayankstudio.groupplanner'
+def versionNumber = providers.environmentVariable("ANDROID_VERSION_CODE").orElse("1").get().toInteger()
+def signingPath = providers.environmentVariable("ANDROID_KEYSTORE").orNull
+
+android {
+    namespace applicationPackage
+    compileSdk 36
+    defaultConfig {
+        applicationId applicationPackage
+        minSdk 23
+        targetSdk 36
+        versionCode versionNumber
+        versionName "1.0.0"
+        manifestPlaceholders = [launchUrl: canonicalOrigin + '/', appHost: uri.host]
+        resValue "string", "asset_statements", "[{\\\"relation\\\":[\\\"delegate_permission/common.handle_all_urls\\\"],\\\"target\\\":{\\\"namespace\\\":\\\"web\\\",\\\"site\\\":\\\"${canonicalOrigin}\\\"}}]"
+    }
+    signingConfigs {
+        if (signingPath) {
+            release {
+                storeFile file(signingPath)
+                storePassword System.getenv("ANDROID_STORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (signingPath) signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+}
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.6.2'
+}

@@ -102,16 +102,22 @@ export function getNextTriggerTime(event: GroupEvent, now = new Date()): Date | 
   }
 
   const todayStr = getTodayDateString(now);
-  if (event.lastCompletedDate === todayStr) return null;
 
   const [hh, mm] = event.reminderTime.split(':').map(Number);
   if (!Number.isInteger(hh) || !Number.isInteger(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
 
-  if (!isEventScheduledForDate(event, todayStr)) return null;
-
-  const trigger = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm, 0, 0);
-  trigger.setMinutes(trigger.getMinutes() - (event.notifyBeforeMinutes || 0));
-  return trigger;
+  let nearest:Date|null=null;
+  for(const offset of [-1,0,1]){
+    const date=new Date(now.getFullYear(),now.getMonth(),now.getDate()+offset);
+    const occurrence=getTodayDateString(date);
+    if(event.lastCompletedDate===occurrence||!isEventScheduledForDate(event,occurrence))continue;
+    const trigger=new Date(date.getFullYear(),date.getMonth(),date.getDate(),hh,mm,0,0);
+    trigger.setMinutes(trigger.getMinutes()-(event.notifyBeforeMinutes||0));
+    const elapsed=now.getTime()-trigger.getTime();
+    if(elapsed>=0&&elapsed<5*60000)return trigger;
+    if(trigger>now&&(!nearest||trigger<nearest))nearest=trigger;
+  }
+  return nearest;
 }
 
 export function formatTime12h(hhmm: string): string {

@@ -7,6 +7,7 @@ import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldPath, getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
+import { getStorage } from 'firebase-admin/storage';
 import { getDueEventOccurrence, isTaskDueInWindow, isQuietTime, nextRecurringTaskDue } from './src/utils/scheduling';
 import fs from 'fs';
 import http from 'http';
@@ -55,7 +56,8 @@ function loadFirebaseConfig(): FirebaseAppletConfig {
   }
 }
 
-const firebaseConfig = loadFirebaseConfig();
+const localTest = process.env.NODE_ENV !== 'production' && process.env.GROUP_PLANNER_TEST_EMULATOR === 'true' && !!process.env.FIRESTORE_EMULATOR_HOST && !!process.env.FIREBASE_AUTH_EMULATOR_HOST;
+const firebaseConfig = localTest ? {projectId:'demo-group-planner',firestoreDatabaseId:'(default)'} : loadFirebaseConfig();
 const isValidProject =
   typeof firebaseConfig.projectId === 'string' &&
   firebaseConfig.projectId.length > 0 &&
@@ -148,6 +150,18 @@ function hashOtp(uid: string, mobile: string, code: string, pepper: string): str
 // Media upload directory
 const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+const mediaBucket = process.env.MEDIA_BUCKET && adminApp ? getStorage(adminApp).bucket(process.env.MEDIA_BUCKET) : null;
+async function deleteMediaObject(filename:string,eventId:string) {
+  if (!adminDb || !/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(filename))return;
+  const ref=adminDb.collection('mediaUploads').doc(filename);
+  const rec=(await ref.get()).data();
+  // Never delete a file based only on a client-written URL.
+  if(!rec||rec.eventId!==eventId)return;
+  if(mediaBucket)await mediaBucket.file('event-media/'+filename).delete({ignoreNotFound:true});
+  const local=path.resolve(UPLOAD_DIR,filename);if(local.startsWith(UPLOAD_DIR+path.sep)&&fs.existsSync(local))fs.unlinkSync(local);
+  await ref.delete();
+}
+
 
 const ALLOWED_MIME_MAP: Record<string, { ext: string; kind: 'photo' | 'video' | 'audio' }> = {
   'image/jpeg': { ext: 'jpg', kind: 'photo' },
@@ -248,8 +262,9 @@ async function startServer() {
     const ref = adminDb.collection('notificationDispatches').doc(dispatchId);
     return adminDb.runTransaction(async (tx) => {
       const existing = await tx.get(ref);
-      if (existing.exists) return false;
-      tx.create(ref, { ...data, status: 'sending', createdAt: Date.now(), expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000) });
+      const record=existing.data();
+      if(record?.status==='sent'||(record?.status==='sending'&&Date.now()-Number(record.createdAt||0)<120000))return false;
+      tx.set(ref,{...data,status:'sending',createdAt:Date.now(),expiresAt:new Date(Date.now()+90*24*60*60*1000)});
       return true;
     });
   }
@@ -321,6 +336,41 @@ async function startServer() {
   // Health endpoint
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'group-planner-server', ts: Date.now() });
+  });
+
+  // Store listing web resources. Never expose secrets or invent a support address.
+  const htmlEscape=(v:string)=>v.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  const legalPage=(title:string,body:string)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title} | Group Planner</title><style>body{font:16px system-ui;max-width:720px;margin:3rem auto;padding:0 1.2rem;line-height:1.6;color:#1a2421}a{color:#2d6a5e}</style></head><body><h1>${title}</h1>${body}<p><a href="/">Open Group Planner</a></p></body></html>`;
+  app.get('/account-deletion',(_req,res)=>res.type('html').send(legalPage('Account deletion','<p>You can request deletion of your Group Planner account and associated data without installing the Android app. Sign in to your account in your browser and confirm permanent deletion. You may need to sign in again for security.</p><p><a href="/?deleteAccount=1">Continue to account deletion</a></p>')));
+  app.get('/privacy',(_req,res)=>{
+    const contact=process.env.SUPPORT_EMAIL||'';
+    const operator=process.env.APP_OPERATOR_NAME||'';
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact)||!operator||process.env.PRIVACY_REVIEWED!=='true'){
+      res.status(503).type('html').send(legalPage('Privacy policy','<p>The production privacy notice is not yet published. This application is still in testing.</p>'));return;
+    }
+    res.type('html').send(legalPage('Privacy policy',`<p>Group Planner - Shared To Do Reminders is operated by ${htmlEscape(operator)}. Contact: <a href="mailto:${htmlEscape(contact)}">${htmlEscape(contact)}</a>.</p><h2>Data used by the app</h2><p>We process account name, email, verified phone, reminder and task details, group membership, shared notes, expense data and optional media to provide the requested services. Optional Google Workspace permissions are used only for selected integrations. Firebase provides authentication, database and notifications; Twilio provides SMS verification; optional AI requests are processed by Gemini. Shared event details are visible to authorized members. Approved contextual sponsor links are optional and do not require sharing reminder contents with sponsors.</p><h2>Retention and deletion</h2><p>Active account data is kept to provide the service. You can request deletion from account settings or <a href="/account-deletion">this web page</a>. Limited security or backup records may be retained where necessary, as described in the operator's reviewed retention process. Contact the operator to ask about access, correction or deletion.</p>`));
+  });
+  app.get('/.well-known/assetlinks.json',(_req,res)=>{
+    const fingerprints=(process.env.ANDROID_CERT_SHA256||'').split(',').map(x=>x.trim().toUpperCase()).filter(x=>/^([A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(x));
+    if(!fingerprints.length){res.status(503).json({error:'Android signing fingerprints not configured'});return;}
+    res.json([{relation:['delegate_permission/common.handle_all_urls'],target:{namespace:'android_app',package_name:'com.mayankstudio.groupplanner',sha256_cert_fingerprints:fingerprints}}]);
+  });
+  app.get('/api/sponsors',(_req,res)=>{
+    try{
+      const items=JSON.parse(process.env.SPONSORS_JSON||'[]');
+      if(!Array.isArray(items)){res.json([]);return;}
+      res.json(items.filter(x=>x&&['family','office','trip','school','daily','bills','errands','shopping','birthday'].includes(x.category)&&typeof x.title==='string'&&typeof x.description==='string'&&typeof x.url==='string'&&/^https:\/\//.test(x.url)).slice(0,20).map(x=>({category:x.category,title:x.title.slice(0,70),description:x.description.slice(0,140),url:x.url.slice(0,2048)})));
+    }catch{res.json([]);}
+  });
+  app.get('/api/account/export',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    try{
+      if(!adminDb){res.status(503).json({error:'Database unavailable'});return;}
+      const uid=req.authUid!;
+      const [profile,events,groups]=await Promise.all([adminDb.collection('users').doc(uid).get(),adminDb.collection('events').where('participantIds','array-contains',uid).get(),adminDb.collection('groups').where('memberIds','array-contains',uid).get()]);
+      const reminders=await Promise.all(events.docs.map(async d=>({id:d.id,title:d.data().title,description:d.data().ownerId===uid?d.data().description:undefined,category:d.data().category,startDate:d.data().startDate,reminderTime:d.data().reminderTime,memberState:(await d.ref.collection('memberStates').doc(uid).get()).data(),myTasks:(await d.ref.collection('tasks').where('assigneeUid','==',uid).get()).docs.map(t=>({id:t.id,...t.data()}))})));
+      res.setHeader('Cache-Control','private,no-store');res.setHeader('Content-Disposition','attachment; filename="group-planner-data.json"');
+      res.json({exportedAt:new Date().toISOString(),profile:profile.data(),reminders,groups:groups.docs.map(g=>({id:g.id,name:g.data().name,category:g.data().category,role:g.data().ownerId===uid?'organizer':'member'}))});
+    }catch(e){console.error('Export failed',e);res.status(503).json({error:'Could not export account data.'});}
   });
 
   // Phone OTP is delivered by Twilio. Codes are hashed and persisted in Firestore.
@@ -468,7 +518,7 @@ async function startServer() {
       const eventSnap = await adminDb.collection('events').doc(eventId).get();
       const event = eventSnap.data();
       const participant = await adminDb.collection('events').doc(eventId).collection('participants').doc(req.authUid!).get();
-      if (!eventSnap.exists || !Array.isArray(event?.participantIds) || !event!.participantIds.includes(req.authUid) || (event?.ownerId !== req.authUid && participant.data()?.canUploadMedia !== true)) {
+      if (!eventSnap.exists || !Array.isArray(event?.participantIds) || !event!.participantIds.includes(req.authUid) || (event?.ownerId !== req.authUid && (participant.data()?.role==='viewer'||participant.data()?.canUploadMedia !== true))) {
         res.status(403).json({ error: 'You do not have permission to upload media to this event.' }); return;
       }
       const rawMimeHeader = String(req.headers['x-mime-type'] || req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
@@ -497,7 +547,12 @@ async function startServer() {
         return;
       }
 
-      fs.writeFileSync(resolvedPath, buf);
+      try {
+        if(mediaBucket) await mediaBucket.file('event-media/'+safeFileName).save(buf,{resumable:false,contentType:rawMimeHeader,metadata:{cacheControl:'private,no-store'}});
+        else if(process.env.NODE_ENV==='production'){res.status(503).json({error:'Private media storage is not configured.'});return;}
+        else fs.writeFileSync(resolvedPath,buf);
+        await adminDb.collection('mediaUploads').doc(safeFileName).set({eventId,uploadedByUid:req.authUid,kind:mediaSpec.kind,mimeType:rawMimeHeader,sizeBytes:buf.length,createdAt:new Date()});
+      }catch(error){console.error('Media storage failed',error);res.status(503).json({error:'Could not save private media.'});return;}
       res.json({
         ok: true,
         url: `/api/media/${safeFileName}`,
@@ -516,29 +571,35 @@ async function startServer() {
       return;
     }
     const resolvedPath = path.resolve(UPLOAD_DIR, filename);
-    if (!resolvedPath.startsWith(UPLOAD_DIR + path.sep) || !fs.existsSync(resolvedPath) || !adminDb) {
+    if (!resolvedPath.startsWith(UPLOAD_DIR + path.sep) || !adminDb) {
       res.status(404).json({ error: 'Media file not found.' });
       return;
     }
 
     try {
-      const mediaMatches = await adminDb.collectionGroup('media').where('url', '==', `/api/media/${filename}`).limit(1).get();
-      const mediaDoc = mediaMatches.docs[0];
-      const eventId = mediaDoc?.ref.parent.parent?.id;
-      if (!mediaDoc || !eventId) { res.status(404).json({ error: 'Media record not found.' }); return; }
-      const eventSnap = await adminDb.collection('events').doc(eventId).get();
-      const members = eventSnap.data()?.participantIds;
-      if (!eventSnap.exists || !Array.isArray(members) || !members.includes(req.authUid)) {
-        res.status(403).json({ error: 'You do not have access to this media.' }); return;
-      }
+      const record=(await adminDb.collection('mediaUploads').doc(filename).get()).data();
+      if(!record||typeof record.eventId!=='string'){res.status(404).json({error:'Media record unavailable. Legacy assets require migration.'});return;}
+      const eventSnap=await adminDb.collection('events').doc(record.eventId).get();
+      const members=eventSnap.data()?.participantIds;
+      if(!eventSnap.exists||!Array.isArray(members)||!members.includes(req.authUid)){res.status(403).json({error:'You do not have access to this media.'});return;}
     } catch (error) {
       console.error('Media authorization failed:', error);
       res.status(503).json({ error: 'Media access is temporarily unavailable.' }); return;
     }
     const ext = path.extname(filename).slice(1).toLowerCase();
     const contentType = EXT_MIME_MAP[ext] || 'application/octet-stream';
-    const stat = fs.statSync(resolvedPath);
-    const total = stat.size;
+    const cloudFile=mediaBucket?.file('event-media/'+filename);
+    let total:number;
+    try{
+      if(cloudFile)total=Number((await cloudFile.getMetadata())[0].size);
+      else if(fs.existsSync(resolvedPath))total=fs.statSync(resolvedPath).size;
+      else {res.status(404).json({error:'Media file not found.'});return;}
+    }catch{res.status(404).json({error:'Media file not found.'});return;}
+    const stream=(range?:{start:number;end:number})=>{
+      const reader=cloudFile?cloudFile.createReadStream(range||{}):fs.createReadStream(resolvedPath,range);
+      reader.on('error',()=>{if(!res.headersSent)res.status(503).end();else res.destroy();});
+      reader.pipe(res);
+    };
     const range = req.headers.range;
 
     res.setHeader('Cache-Control', 'private, no-store');
@@ -558,13 +619,26 @@ async function startServer() {
       res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
       res.setHeader('Content-Length', String(end - start + 1));
       res.setHeader('Content-Type', contentType);
-      fs.createReadStream(resolvedPath, { start, end }).pipe(res);
+      stream({start,end});
       return;
     }
 
     res.setHeader('Content-Length', String(total));
     res.setHeader('Content-Type', contentType);
-    fs.createReadStream(resolvedPath).pipe(res);
+    stream();
+  });
+
+  app.post('/api/events/:eventId/media/:mediaId/delete',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    try{
+      const eventId=String(req.params.eventId),mediaId=String(req.params.mediaId);
+      if(!adminDb||![eventId,mediaId].every(id=>/^[a-zA-Z0-9_-]{1,128}$/.test(id))){res.status(400).json({error:'Invalid media ID.'});return;}
+      const event=adminDb.collection('events').doc(eventId),ref=event.collection('media').doc(mediaId);
+      const [e,m]=await Promise.all([event.get(),ref.get()]);
+      const d=e.data(),item=m.data();
+      if(!d||!item||!d.participantIds.includes(req.authUid)||(d.ownerId!==req.authUid&&item.uploadedByUid!==req.authUid)){res.status(403).json({error:'Not authorized to delete media.'});return;}
+      await deleteMediaObject(String(item.url).split('/').pop()||'',eventId);await ref.delete();
+      res.json({ok:true});
+    }catch(e){console.error('Media deletion failed',e);res.status(503).json({error:'Could not delete media.'});}
   });
 
   // Account deletion requires a recent sign-in and removes owned/shared data before deleting Auth.
@@ -581,8 +655,7 @@ async function startServer() {
         for (const item of media.docs) {
           const filename = String(item.data().url || '').split('/').pop() || '';
           if (/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(filename)) {
-            const filePath = path.resolve(UPLOAD_DIR, filename);
-            if (filePath.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+            await deleteMediaObject(filename,eventDoc.id);
           }
         }
         const invites = await adminDb.collection('invites').where('eventId', '==', eventDoc.id).get();
@@ -597,6 +670,7 @@ async function startServer() {
         const members = Array.isArray(event.participantIds) ? event.participantIds.filter((member: string) => member !== uid) : [];
         await eventDoc.ref.update({ participantIds: members, updatedAt: new Date() });
         await eventDoc.ref.collection('participants').doc(uid).delete();
+        await eventDoc.ref.collection('memberStates').doc(uid).delete();
         const tasks = await eventDoc.ref.collection('tasks').where('assigneeUid', '==', uid).get();
         await Promise.all(tasks.docs.map((task) => task.ref.update({
           assigneeUid: String(event.ownerId || ''),
@@ -616,8 +690,7 @@ async function startServer() {
       for (const item of uploadedMedia.docs) {
         const filename = String(item.data().url || '').split('/').pop() || '';
         if (/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(filename)) {
-          const filePath = path.resolve(UPLOAD_DIR, filename);
-          if (filePath.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+          await deleteMediaObject(filename,item.ref.parent.parent?.id||'');
         }
         await item.ref.delete();
       }
@@ -626,9 +699,26 @@ async function startServer() {
       await Promise.all(invites.docs.map((item) => item.ref.delete()));
       const acceptedInvites = await adminDb.collection('invites').where('acceptedByUid', '==', uid).get();
       await Promise.all(acceptedInvites.docs.map((item) => item.ref.delete()));
+      const logs=await adminDb.collectionGroup('logs').where('actorUid','==',uid).get();
+      await Promise.all(logs.docs.map(item=>item.ref.delete()));
+      const dispatches=await adminDb.collection('notificationDispatches').where('uid','==',uid).get();
+      await Promise.all(dispatches.docs.map(item=>item.ref.delete()));
       const sentNotifications = await adminDb.collectionGroup('notifications').where('senderUid', '==', uid).get();
       await Promise.all(sentNotifications.docs.map((item) => item.ref.delete()));
 
+      const groups=await adminDb.collection('groups').where('memberIds','array-contains',uid).get();
+      for(const group of groups.docs){
+        const data=group.data();
+        if(data.ownerId===uid) await adminDb.recursiveDelete(group.ref);
+        else {const names={...data.memberNames};delete names[uid];await group.ref.update({memberIds:data.memberIds.filter((id:string)=>id!==uid),memberNames:names,updatedAt:new Date()});await group.ref.collection('requests').doc(uid).delete();}
+      }
+      const pending=await adminDb.collectionGroup('requests').where('uid','==',uid).get();
+      await Promise.all(pending.docs.map(d=>d.ref.delete()));
+      const uploads=await adminDb.collection('mediaUploads').where('uploadedByUid','==',uid).get();
+      for(const record of uploads.docs)await deleteMediaObject(record.id,record.data().eventId);
+      const tokens=await adminDb.collection('pushTokenOwners').where('uid','==',uid).get();
+      await Promise.all(tokens.docs.map(d=>d.ref.delete()));
+      await adminDb.collection('otpChallenges').doc(uid).delete();
       await adminDb.recursiveDelete(adminDb.collection('users').doc(uid));
       await adminDb.collection('userPublic').doc(uid).delete().catch(() => undefined);
       await getAuth(adminApp).deleteUser(uid);
@@ -699,8 +789,7 @@ async function startServer() {
         const url = String(media.data().url || '');
         const filename = url.split('/').pop() || '';
         if (/^[a-zA-Z0-9_-]+[.][a-zA-Z0-9]+$/.test(filename)) {
-          const filePath = path.resolve(UPLOAD_DIR, filename);
-          if (filePath.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+          await deleteMediaObject(filename,eventId);
         }
       }
       const inviteSnap = await adminDb.collection('invites').where('eventId', '==', eventId).get();
@@ -971,7 +1060,7 @@ async function startServer() {
 
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: process.env.GEMINI_TEXT_MODEL || 'gemini-4-hydrogen',
         contents: `Today's date is ${todayDate}. Parse this user request (which may be in English, Hindi, or Hinglish) into a structured reminder for Group Planner:\n"${promptText}"`,
         config: {
           systemInstruction:
@@ -1068,7 +1157,7 @@ async function startServer() {
 
     try {
       const response = await ttsAi.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
+        model: process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-lite-tts',
         contents: [
           {
             role: 'user',
@@ -1119,7 +1208,7 @@ async function startServer() {
 
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: process.env.GEMINI_TEXT_MODEL || 'gemini-4-hydrogen',
         contents: `Category: ${category}\nTitle: ${title}\nNotes: ${description || 'None'}\nGenerate 4 to 6 practical checklist tasks tailored to this domain (e.g. medicine refills/precautions, insurance KYC/follow-up, trip packing/bookings, school prep, office deliverables, or family prep), plus 1 short polite shareable message draft for WhatsApp/Email and 2 helpful tips.`,
         config: {
           responseMimeType: 'application/json',
@@ -1156,7 +1245,7 @@ async function startServer() {
 
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: process.env.GEMINI_TEXT_MODEL || 'gemini-4-hydrogen',
         contents: `User's current Group Planner schedule & context:\n${contextSummary || 'No reminders yet.'}\n\nUser question: ${question}`,
         config: {
           systemInstruction:

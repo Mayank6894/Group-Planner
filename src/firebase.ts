@@ -1,6 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
+  connectAuthEmulator,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
@@ -8,6 +9,7 @@ import {
 } from 'firebase/auth';
 import {
   initializeFirestore,
+  connectFirestoreEmulator,
   persistentLocalCache,
   persistentMultipleTabManager,
   doc,
@@ -15,7 +17,9 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+// Never connect a production build to a test emulator.
+const emulatorMode = import.meta.env.DEV && import.meta.env.VITE_FIREBASE_TEST_EMULATORS === 'true';
+const app = initializeApp(emulatorMode ? {...firebaseConfig,projectId:'demo-group-planner',apiKey:'demo-key',authDomain:'localhost'} : firebaseConfig);
 
 // Enable multi-tab persistent local cache for seamless offline sync
 export const db = initializeFirestore(
@@ -25,10 +29,12 @@ export const db = initializeFirestore(
       tabManager: persistentMultipleTabManager(),
     }),
   },
-  firebaseConfig.firestoreDatabaseId
+  emulatorMode ? '(default)' : firebaseConfig.firestoreDatabaseId
 );
+if(emulatorMode)connectFirestoreEmulator(db,'127.0.0.1',8089);
 
 export const auth = getAuth(app);
+if(emulatorMode)connectAuthEmulator(auth,'http://127.0.0.1:9099',{disableWarnings:true});
 
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/calendar.events',

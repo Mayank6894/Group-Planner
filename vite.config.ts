@@ -16,7 +16,7 @@ export default defineConfig(() => {
         manifest: {
           id: '/',
           name: 'Group Planner - Shared To Do Reminders',
-          short_name: 'GroupPlanner',
+          short_name: 'Group Planner',
           description: 'Shared reminders, calendars, tasks, expenses, and media for family, friends, office teams, travel trips, daily medicine, insurance agents, and schools.',
           theme_color: '#2D6A5E',
           background_color: '#F6F8F6',

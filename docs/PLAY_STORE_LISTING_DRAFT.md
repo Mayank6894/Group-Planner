@@ -2,7 +2,7 @@
 
 This is draft store copy, not a claim that the Android package is ready for submission.
 
-## Suggested listing title
+## Approved listing title
 
 **Group Planner: Shared To-Do**
 
@@ -17,8 +17,8 @@ Keep everyday plans organized and stay in sync with the people who matter.
 **Group Planner - Shared To Do Reminders** helps families, friends, travel groups and office teams coordinate reminders, shared checklists and everyday responsibilities in one place.
 
 Features:
-- Create shared reminders for family, office, travel, school and daily routines.
-- Set one-time, daily, weekly and annual birthday or anniversary reminders.
+- Create reusable groups and shared reminders for family, office, travel, school and daily routines.
+- Set one-time, daily, weekly, monthly and annual birthday or anniversary reminders.
 - Build shared shopping lists and assign items to group members.
 - Assign tasks with due dates and track completion.
 - Coordinate trip preparation, packing checklists and group expenses.
