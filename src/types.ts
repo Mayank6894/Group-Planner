@@ -32,7 +32,10 @@ export type EventCategory =
   | 'errands'
   | 'shopping'
   | 'birthday';
-export type ScheduleType = 'once' | 'daily' | 'weekly' | 'yearly';
+export type ScheduleType = 'once' | 'daily' | 'weekly' | 'monthly' | 'yearly';
+export const GROUP_CATEGORIES = ['Family','Friends','Travel','Office Team','Study Group','Wedding Planning','Shopping Group','Custom Group'] as const;
+export type GroupCategory = typeof GROUP_CATEGORIES[number];
+export interface SharedGroup { id:string; name:string; category:GroupCategory; ownerId:string; memberIds:string[]; memberNames:Record<string,string>; inviteCode:string; }
 export type ParticipantRole = 'organizer' | 'cohost' | 'participant' | 'viewer';
 export type InviteRole = 'cohost' | 'participant' | 'viewer';
 export type CurrencyCode = 'USD' | 'INR' | 'EUR' | 'GBP';
@@ -45,6 +48,10 @@ export interface UserProfile {
   gender: GenderOption;
   otpVerified: boolean;
   notificationsEnabled: boolean;
+  quietHoursEnabled?:boolean;
+  quietStart?:string;
+  quietEnd?:string;
+  quietTimeZone?:string;
   preferredTheme?: ThemeMode;
   upiId?: string;
   createdAt: Timestamp;
@@ -53,6 +60,7 @@ export interface UserProfile {
 
 export interface GroupEvent {
   id: string;
+  groupId?: string;
   title: string;
   description: string;
   category: EventCategory;
@@ -81,6 +89,8 @@ export interface GroupEvent {
   updatedAt?: Timestamp;
 }
 
+export interface MemberReminderState { uid:string; lastCompletedDate:string; completedDates:string[]; snoozedUntil:string; seenDate:string; updatedAt?:Timestamp; }
+
 export interface EventParticipant {
   id: string;
   uid: string;
@@ -101,6 +111,9 @@ export interface EventTask {
   assigneeUid: string;
   assigneeName: string;
   dueTime: string;
+  recurrence?: import("./utils/scheduling").TaskRecurrence;
+  recurrenceAnchorDay?:number;
+  lastCompletedAt?:Timestamp;
   completed: boolean;
   completedByUid: string;
   createdByUid: string;

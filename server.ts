@@ -5,9 +5,9 @@ import type { Request, Response, NextFunction } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore } from 'firebase-admin/firestore';
+import { FieldPath, getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
-import { getDueEventOccurrence, isTaskDueInWindow } from './src/utils/scheduling';
+import { getDueEventOccurrence, isTaskDueInWindow, isQuietTime, nextRecurringTaskDue } from './src/utils/scheduling';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -212,7 +212,7 @@ async function startServer() {
     const tokenRecords: Array<{ uid: string; id: string; token: string }> = [];
     for (const uid of [...new Set(uids)].slice(0, 25)) {
       const userSnap = await adminDb.collection('users').doc(uid).get();
-      if (!userSnap.exists || userSnap.data()?.notificationsEnabled !== true) continue;
+      if (!userSnap.exists || userSnap.data()?.notificationsEnabled !== true || isQuietTime(userSnap.data()!,new Date())) continue;
       const tokenSnap = await adminDb.collection('users').doc(uid).collection('pushTokens').get();
       for (const tokenDoc of tokenSnap.docs) {
         const token = tokenDoc.data().token;
@@ -227,9 +227,8 @@ async function startServer() {
       const chunk = tokenRecords.slice(i, i + 500);
       const result = await messaging.sendEachForMulticast({
         tokens: chunk.map((record) => record.token),
-        notification: { title, body },
-        data: { eventId, dispatchId, url: '/' },
-        webpush: { fcmOptions: { link: '/' }, notification: { tag: dispatchId, icon: '/pwa-192x192.png', badge: '/pwa-192x192.png' } },
+        data: { eventId, dispatchId, url: '/?event='+encodeURIComponent(eventId), title, body },
+        webpush: { headers: { Urgency:'high', TTL:'3600' } },
       });
       delivered += result.successCount;
       const invalid = result.responses.flatMap((response, index) =>
@@ -450,7 +449,8 @@ async function startServer() {
         if (!sockets) continue;
         for (const client of sockets) if (client.readyState === WebSocket.OPEN) { client.send(payload); delivered += 1; }
       }
-      res.json({ ok: true, delivered });
+      const pushCount=await sendPushToUsers(targetUids,'Group Planner update','You have new shared activity.',eventId,crypto.randomUUID());
+      res.json({ ok: true, delivered:delivered+pushCount });
     } catch (error) {
       console.error('Notification relay failed:', error);
       res.status(503).json({ error: 'Notification service is temporarily unavailable.' });
@@ -767,6 +767,115 @@ async function startServer() {
     }
   });
 
+  // Permanent groups: all membership changes are server-authorized. Event membership
+  // is a snapshot when a group reminder is created; removal revokes existing access.
+  const GROUP_CATEGORIES = ['Family','Friends','Travel','Office Team','Study Group','Wedding Planning','Shopping Group','Custom Group'];
+  async function verifiedProfile(uid: string) {
+    if (!adminDb || !adminApp) throw new Error('Database unavailable');
+    const [user, profile] = await Promise.all([getAuth(adminApp).getUser(uid),adminDb.collection('users').doc(uid).get()]);
+    const data = profile.data();
+    if (!user.emailVerified || !user.customClaims?.phone_verified || user.customClaims?.verified_mobile !== data?.mobileNumber || !data?.otpVerified) return null;
+    return data;
+  }
+  app.post('/api/groups', express.json({limit:'8kb'}), requireFirebaseAuth, async (req:AuthenticatedRequest,res) => {
+    try {
+      const uid=req.authUid!, profile=await verifiedProfile(uid);
+      const name=typeof req.body?.name==='string'?req.body.name.trim():'';
+      const category=req.body?.category;
+      if(!profile){res.status(403).json({error:'Verify your account first.'});return;}
+      if(!name||name.length>80||!GROUP_CATEGORIES.includes(category)){res.status(400).json({error:'Enter a valid group name and category.'});return;}
+      const ref=adminDb!.collection('groups').doc();
+      await ref.set({name,category,ownerId:uid,memberIds:[uid],memberNames:{[uid]:String(profile.fullName).slice(0,80)},inviteCode:crypto.randomBytes(24).toString('hex'),createdAt:new Date(),updatedAt:new Date()});
+      res.json({id:ref.id});
+    }catch(e){console.error('Group creation failed',e);res.status(503).json({error:'Could not create group.'});}
+  });
+  app.post('/api/groups/join', express.json({limit:'8kb'}), requireFirebaseAuth, async(req:AuthenticatedRequest,res)=>{
+    try{
+      const uid=req.authUid!,profile=await verifiedProfile(uid);
+      const code=typeof req.body?.inviteCode==='string'?req.body.inviteCode.trim():'';
+      if(!profile){res.status(403).json({error:'Verify your account first.'});return;}
+      if(!/^[a-f0-9]{48}$/.test(code)){res.status(400).json({error:'Invalid group invitation code.'});return;}
+      const snap=await adminDb!.collection('groups').where('inviteCode','==',code).limit(1).get();
+      if(snap.empty){res.status(404).json({error:'Invitation not found.'});return;}
+      const group=snap.docs[0].ref;
+      const outcome=await adminDb!.runTransaction(async tx=>{
+        const current=(await tx.get(group)).data();
+        const request=group.collection('requests').doc(uid);
+        const existing=(await tx.get(request)).data();
+        if(!current||current.inviteCode!==code)return 'missing';
+        if(current.memberIds.includes(uid))return 'member';
+        if(existing?.status==='pending')return 'pending';
+        if(existing?.status==='rejected'&&Date.now()-Number(existing.updatedAt?.toMillis?.()||0)<86400000)return 'rejected';
+        tx.set(request,{uid,name:String(profile.fullName).slice(0,80),status:'pending',createdAt:new Date(),updatedAt:new Date()});
+        return 'pending';
+      });
+      if(outcome==='missing'){res.status(404).json({error:'Invitation expired.'});return;}
+      if(outcome==='member'){res.status(409).json({error:'You are already a member.'});return;}
+      if(outcome==='rejected'){res.status(429).json({error:'Please wait before requesting again.'});return;}
+      res.json({ok:true});
+    }catch(e){console.error('Group join failed',e);res.status(503).json({error:'Could not request membership.'});}
+  });
+  app.post('/api/groups/:groupId/moderate', express.json({limit:'8kb'}), requireFirebaseAuth, async(req:AuthenticatedRequest,res)=>{
+    try{
+      const groupId=String(req.params.groupId), uid=String(req.body?.uid||'');
+      if(!/^[a-zA-Z0-9_-]{1,128}$/.test(groupId)||!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)||typeof req.body?.approve!=='boolean'||!await verifiedProfile(req.authUid!)){res.status(400).json({error:'Invalid membership request.'});return;}
+      const group=adminDb!.collection('groups').doc(groupId), request=group.collection('requests').doc(uid);
+      const result=await adminDb!.runTransaction(async tx=>{
+        const data=(await tx.get(group)).data(), pending=(await tx.get(request)).data();
+        if(!data||data.ownerId!==req.authUid)return 'forbidden';
+        if(!pending||pending.status!=='pending')return 'missing';
+        if(req.body.approve){
+          if(data.memberIds.length>=25)return 'full';
+          tx.update(group,{memberIds:[...new Set([...data.memberIds,uid])],memberNames:{...data.memberNames,[uid]:pending.name},updatedAt:new Date()});
+        }
+        tx.update(request,{status:req.body.approve?'approved':'rejected',updatedAt:new Date()});return 'ok';
+      });
+      if(result!=='ok'){res.status(result==='forbidden'?403:409).json({error:result==='full'?'Maximum 25 members reached.':'Request is unavailable.'});return;}
+      res.json({ok:true});
+    }catch(e){console.error('Group moderation failed',e);res.status(503).json({error:'Could not update membership.'});}
+  });
+  app.post('/api/groups/:groupId/remove', express.json({limit:'8kb'}),requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    try{
+      const groupId=String(req.params.groupId),uid=String(req.body?.uid||'');
+      if(!/^[a-zA-Z0-9_-]{1,128}$/.test(groupId)||!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)||!await verifiedProfile(req.authUid!)){res.status(400).json({error:'Invalid membership request.'});return;}
+      const ref=adminDb!.collection('groups').doc(groupId);
+      const result=await adminDb!.runTransaction(async tx=>{
+        const group=(await tx.get(ref)).data();
+        if(!group||uid===group.ownerId||!group.memberIds.includes(uid)||(req.authUid!==group.ownerId&&req.authUid!==uid))return 'forbidden';
+        const events=await tx.get(adminDb!.collection('events').where('groupId','==',groupId).limit(150));
+        if(events.size===150)return 'too-many';
+        const names={...group.memberNames};delete names[uid];
+        tx.update(ref,{memberIds:group.memberIds.filter((id:string)=>id!==uid),memberNames:names,updatedAt:new Date()});
+        tx.delete(ref.collection('requests').doc(uid));
+        for(const event of events.docs){
+          const data=event.data();if(!data.participantIds.includes(uid))continue;
+          tx.update(event.ref,{participantIds:data.participantIds.filter((id:string)=>id!==uid),updatedAt:new Date()});
+          tx.delete(event.ref.collection('participants').doc(uid));tx.delete(event.ref.collection('memberStates').doc(uid));
+        }
+        return 'ok';
+      });
+      if(result!=='ok'){res.status(result==='forbidden'?403:409).json({error:result==='too-many'?'Group has too many reminders for this operation; contact support.':'Unable to remove this member.'});return;}
+      res.json({ok:true});
+    }catch(e){console.error('Group member removal failed',e);res.status(503).json({error:'Could not remove member.'});}
+  });
+
+  app.post('/api/events/:eventId/tasks/:taskId/complete', express.json({limit:'4kb'}),requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    try{
+      const eventId=String(req.params.eventId),taskId=String(req.params.taskId),uid=req.authUid!;
+      if(!adminDb||!await verifiedProfile(uid)||![eventId,taskId].every(id=>/^[a-zA-Z0-9_-]{1,128}$/.test(id))){res.status(403).json({error:'Invalid request.'});return;}
+      const event=adminDb.collection('events').doc(eventId),task=event.collection('tasks').doc(taskId);
+      const result=await adminDb.runTransaction(async tx=>{
+        const e=(await tx.get(event)).data(),t=(await tx.get(task)).data(),p=(await tx.get(event.collection('participants').doc(uid))).data();
+        if(!e||!t||!e.participantIds.includes(uid)||t.assigneeUid!==uid||p?.role==='viewer'||t.dueTime!==req.body?.dueTime)return false;
+        const next=nextRecurringTaskDue(t.dueTime,t.recurrence,t.recurrenceAnchorDay||new Date(t.dueTime).getUTCDate());
+        if(!next)return false;
+        tx.update(task,{dueTime:next,completed:false,completedByUid:'',lastCompletedAt:new Date(),updatedAt:new Date()});return true;
+      });
+      if(!result){res.status(409).json({error:'Task changed or cannot be completed.'});return;}
+      res.json({ok:true});
+    }catch(e){console.error('Task recurrence failed',e);res.status(503).json({error:'Could not schedule next task.'});}
+  });
+
   // Cloud Scheduler should call this endpoint once per minute using REMINDER_CRON_SECRET.
   app.post('/api/internal/dispatch-reminders', express.json({ limit: '4kb' }), async (req, res) => {
     const expected = process.env.REMINDER_CRON_SECRET || '';
@@ -780,67 +889,58 @@ async function startServer() {
     let dispatches = 0;
     let delivered = 0;
     try {
-      const eventSnap = await adminDb.collection('events').where('status', '==', 'active').limit(500).get();
-      for (const eventDoc of eventSnap.docs) {
-        scannedEvents += 1;
-        const event = eventDoc.data();
-        const eventId = eventDoc.id;
-        const members: string[] = Array.isArray(event.participantIds)
-          ? event.participantIds.filter((uid: unknown): uid is string => typeof uid === 'string')
-          : [];
-        if (members.length === 0) continue;
-
-        const snoozeAt = typeof event.snoozedUntil === 'string' ? Date.parse(event.snoozedUntil) : NaN;
-        const snoozePending = Number.isFinite(snoozeAt) && snoozeAt > now.getTime();
-        const snoozedDue = Number.isFinite(snoozeAt) && snoozeAt <= now.getTime() && snoozeAt > now.getTime() - 5 * 60 * 1000;
-        const occurrence = snoozedDue
-          ? `snooze-${event.snoozedUntil}`
-          : snoozePending
-            ? null
-            : getDueEventOccurrence(event as Parameters<typeof getDueEventOccurrence>[0], now);
-        if (occurrence) {
-          const dispatchId = crypto.createHash('sha256').update(`event:${eventId}:${occurrence}`).digest('hex').slice(0, 40);
-          if (await claimDispatch(dispatchId, { eventId, kind: 'event', occurrence })) {
-            try {
-              const count = await sendPushToUsers(
-                members,
-                event.title || 'Group Planner reminder',
-                `Scheduled for ${String(event.reminderTime || '')}.`,
-                eventId,
-                dispatchId
-              );
-              delivered += count;
-              dispatches += 1;
-              await adminDb.collection('notificationDispatches').doc(dispatchId).update({ status: 'sent', delivered: count, sentAt: Date.now() });
-            } catch (error) {
-              await adminDb.collection('notificationDispatches').doc(dispatchId).delete();
-              throw error;
+      let cursor:FirebaseFirestore.QueryDocumentSnapshot | undefined;
+      while(true){
+        let query=adminDb.collection('events').where('status','==','active').orderBy(FieldPath.documentId()).limit(100);
+        if(cursor)query=query.startAfter(cursor);
+        const eventSnap=await query.get();
+        if(eventSnap.empty)break;
+        for (const eventDoc of eventSnap.docs) {
+          scannedEvents++;
+          const event=eventDoc.data(),eventId=eventDoc.id;
+          const members:string[]=Array.isArray(event.participantIds)?event.participantIds.filter((id:unknown)=>typeof id==='string'):[];
+          const shared=!!event.groupId||members.length>1;
+          const stateSnap=shared?await eventDoc.ref.collection('memberStates').get():null;
+          const states=new Map(stateSnap?.docs.map(d=>[d.id,d.data()])||[]);
+          const deliver=async(uid:string,key:string,title:string,body:string)=>{
+            const dispatchId=crypto.createHash('sha256').update(`${eventId}:${uid}:${key}`).digest('hex').slice(0,40);
+            if(!await claimDispatch(dispatchId,{eventId,uid,kind:key}))return;
+            try{
+              const count=await sendPushToUsers([uid],title,body,eventId,dispatchId);
+              delivered+=count;dispatches++;
+              await adminDb!.collection('notificationDispatches').doc(dispatchId).update({status:'sent',delivered:count,sentAt:Date.now()});
+            }catch(error){await adminDb!.collection('notificationDispatches').doc(dispatchId).delete();console.error('Dispatch failed',error);}
+          };
+          for(const uid of members){
+            const member=states.get(uid);
+            const personal={...event,lastCompletedDate:shared?(member?.lastCompletedDate||''):event.lastCompletedDate,snoozedUntil:shared?(member?.snoozedUntil||''):event.snoozedUntil} as Parameters<typeof getDueEventOccurrence>[0];
+            const snoozeAt=Date.parse(personal.snoozedUntil||'');
+            const snoozePending=Number.isFinite(snoozeAt)&&snoozeAt>now.getTime();
+            const snoozedDue=Number.isFinite(snoozeAt)&&snoozeAt<=now.getTime()&&snoozeAt>now.getTime()-5*60000;
+            const occurrence=snoozePending?null:snoozedDue?`snooze-${personal.snoozedUntil}`:getDueEventOccurrence(personal,now);
+            if(occurrence)await deliver(uid,'event:'+occurrence,'Group Planner reminder','You have a reminder. Open Group Planner to view it.');
+            if(shared&&!snoozePending&&!snoozedDue){
+              const followup=getDueEventOccurrence(personal,now,15);
+              if(followup && member?.lastCompletedDate!==followup)await deliver(uid,'followup:'+followup,'Reminder follow-up','You have an unfinished shared reminder.');
+              const escalation=getDueEventOccurrence(personal,now,30);
+              if(escalation&&uid!==event.ownerId&&member?.lastCompletedDate!==escalation)await deliver(event.ownerId,'escalation:'+uid+':'+escalation,'Group reminder follow-up','A member has not completed a shared reminder.');
             }
           }
-        }
-
-        const taskSnap = await eventDoc.ref.collection('tasks').limit(200).get();
-        for (const taskDoc of taskSnap.docs) {
-          const task = taskDoc.data();
-          if (!isTaskDueInWindow(task as Parameters<typeof isTaskDueInWindow>[0], now) || typeof task.assigneeUid !== 'string' || !members.includes(task.assigneeUid)) continue;
-          const dispatchId = crypto.createHash('sha256').update(`task:${eventId}:${taskDoc.id}:${task.dueTime}`).digest('hex').slice(0, 40);
-          if (!(await claimDispatch(dispatchId, { eventId, taskId: taskDoc.id, kind: 'task', dueTime: task.dueTime }))) continue;
-          try {
-            const count = await sendPushToUsers(
-              [task.assigneeUid],
-              `Task due: ${task.title || 'Your task'}`,
-              `This task is due in ${event.title || 'your group'}.`,
-              eventId,
-              dispatchId
-            );
-            delivered += count;
-            dispatches += 1;
-            await adminDb.collection('notificationDispatches').doc(dispatchId).update({ status: 'sent', delivered: count, sentAt: Date.now() });
-          } catch (error) {
-            await adminDb.collection('notificationDispatches').doc(dispatchId).delete();
-            throw error;
+          let taskCursor:FirebaseFirestore.QueryDocumentSnapshot|undefined;
+          while(true){
+            let tq=eventDoc.ref.collection('tasks').orderBy(FieldPath.documentId()).limit(200);
+            if(taskCursor)tq=tq.startAfter(taskCursor);
+            const tasks=await tq.get();if(tasks.empty)break;
+            for(const taskDoc of tasks.docs){
+              const task=taskDoc.data();
+              if(isTaskDueInWindow(task as Parameters<typeof isTaskDueInWindow>[0],now)&&typeof task.assigneeUid==='string'&&members.includes(task.assigneeUid)){
+                await deliver(task.assigneeUid,`task:${taskDoc.id}:${task.dueTime}`,'Task due','A shared task is due. Open Group Planner.');
+              }
+            }
+            taskCursor=tasks.docs.at(-1);if(tasks.size<200)break;
           }
         }
+        cursor=eventSnap.docs.at(-1);if(eventSnap.size<100)break;
       }
       res.json({ ok: true, scannedEvents, dispatches, delivered });
     } catch (error) {

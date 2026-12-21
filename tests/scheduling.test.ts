@@ -57,3 +57,17 @@ test('task due window avoids early, completed and stale notifications', () => {
   assert.equal(isTaskDueInWindow({ dueTime: '2026-12-15T03:29:30.000Z', completed: true }, now), false);
   assert.equal(isTaskDueInWindow({ dueTime: '2026-12-15T03:25:00.000Z', completed: false }, now), false);
 });
+test('catches up a late-night reminder just after midnight', () => {
+  const event={...base,timeZone:'UTC',reminderTime:'23:59'};
+  assert.equal(getDueEventOccurrence(event,new Date('2026-12-16T00:01:00Z')),'2026-12-15');
+});
+test('monthly recurrence clamps the 31st to last day of short months', () => {
+  const event={...base,startDate:'2026-01-31',scheduleType:'monthly' as const,timeZone:'UTC'};
+  assert.equal(getDueEventOccurrence(event,new Date('2026-02-28T09:00:00Z')),'2026-02-28');
+  assert.equal(getDueEventOccurrence(event,new Date('2026-03-30T09:00:00Z')),null);
+});
+test('follow-up and escalation delay respects occurrence windows',()=>{
+  const event={...base,timeZone:'UTC'};
+  assert.equal(getDueEventOccurrence(event,new Date('2026-12-15T09:15:00Z'),15),'2026-12-15');
+  assert.equal(getDueEventOccurrence({...event,lastCompletedDate:'2026-12-15'},new Date('2026-12-15T09:15:00Z'),15),null);
+});

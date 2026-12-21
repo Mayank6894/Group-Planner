@@ -43,6 +43,9 @@ import { CalendarView } from './components/CalendarView';
 import { CategoryGraphic } from './components/CategoryGraphic';
 import { EventDetailPanel } from './components/EventDetailPanel';
 import { EventModal } from './components/EventModal';
+import { isQuietTime } from './utils/scheduling';
+import { isSharedReminder, personalReminder, updateMemberReminder } from './services/memberState';
+import { GroupsView } from './components/GroupsView';
 import { GuideModal } from './components/GuideModal';
 import { InviteJoinBanner } from './components/InviteJoinBanner';
 import { OnboardingFlow } from './components/OnboardingFlow';
@@ -55,7 +58,7 @@ import { auth, db, handleFirestoreError, OperationType, signOutWorkspace } from 
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import type { ParsedAiReminder } from './services/aiTools';
 import { CATEGORY_ACCENTS, CATEGORY_LABELS } from './types';
-import type { CreatedInviteLink, EventCategory, GroupEvent, ThemeMode, UserNotification, UserProfile } from './types';
+import type { CreatedInviteLink, EventCategory, GroupEvent, ThemeMode, UserNotification, UserProfile, SharedGroup, MemberReminderState } from './types';
 import { buildSmsShareUrl, buildWhatsAppShareUrl } from './utils/exports';
 import { listenForForegroundPush, registerPushNotifications, unregisterPushNotifications } from './services/pushNotifications';
 import {
@@ -67,7 +70,7 @@ import {
   showSystemNotification,
 } from './utils/notifications';
 
-type MainView = 'reminders' | 'calendar' | 'alerts';
+type MainView = 'reminders' | 'calendar' | 'alerts' | 'groups';
 
 const THEME_OPTIONS: Array<{ id: ThemeMode; label: string }> = [
   { id: 'sage', label: 'Sage' },
@@ -92,22 +95,26 @@ export default function App() {
     return saved === 'sand' || saved === 'evening' ? saved : 'sage';
   });
 
-  const [events, setEvents] = useState<GroupEvent[]>([]);
+  const [rawEvents, setEvents] = useState<GroupEvent[]>([]);
+  const [memberStates,setMemberStates]=useState<Record<string,MemberReminderState>>({});
+  const events=useMemo(()=>rawEvents.map(e=>personalReminder(e,memberStates[e.id])),[rawEvents,memberStates]);
   const [eventsLoading, setEventsLoading] = useState(true);
   const [notifications, setNotifications] = useState<UserNotification[]>([]);
 
-  const [activeView, setActiveView] = useState<MainView>('reminders');
-  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+  const [activeView, setActiveView] = useState<MainView>(() => new URLSearchParams(location.search).has('groupInvite') ? 'groups' : 'reminders');
+  const [selectedEventId, setSelectedEventId] = useState<string | null>(()=>new URLSearchParams(location.search).get('event'));
   const [categoryFilter, setCategoryFilter] = useState<'all' | EventCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   const [showEventModal, setShowEventModal] = useState(false);
+  const [initialGroup,setInitialGroup] = useState<SharedGroup | null>(null);
   const [editingEvent, setEditingEvent] = useState<GroupEvent | null>(null);
   const [initialTemplate, setInitialTemplate] = useState<ReminderTemplate | null>(null);
   const [initialAiDraft, setInitialAiDraft] = useState<ParsedAiReminder | null>(null);
   const [showGuide, setShowGuide] = useState(false);
   const [showAiDrawer, setShowAiDrawer] = useState(false);
   const [showSyncModal, setShowSyncModal] = useState(false);
+  const [showQuietSettings,setShowQuietSettings]=useState(false);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -160,9 +167,11 @@ export default function App() {
         setProfileLoading(Boolean(user));
         setPhoneClaimNumber(null);
         setEvents([]);
+        setMemberStates({});
         setNotifications([]);
-        setSelectedEventId(null);
+        setSelectedEventId(new URLSearchParams(location.search).get('event'));
         setEditingEvent(null);
+                setInitialGroup(null);
         setActiveAlertEvent(null);
         setShowEventModal(false);
       }
@@ -217,8 +226,7 @@ export default function App() {
     setEventsLoading(true);
     const q = query(
       collection(db, 'events'),
-      where('participantIds', 'array-contains', firebaseUser.uid),
-      limit(50)
+      where('participantIds', 'array-contains', firebaseUser.uid)
     );
     const unsub = onSnapshot(
       q,
@@ -236,6 +244,14 @@ export default function App() {
     );
     return unsub;
   }, [authReady, firebaseUser, profile?.otpVerified, phoneClaimVerified]);
+
+  useEffect(()=>{
+    if(!firebaseUser || !phoneClaimVerified)return;
+    const stops=rawEvents.filter(isSharedReminder).map(evt=>onSnapshot(doc(db,'events',evt.id,'memberStates',firebaseUser.uid),snap=>{
+      if(snap.exists())setMemberStates(prev=>({...prev,[evt.id]:snap.data() as MemberReminderState}));
+    },()=>undefined));
+    return()=>stops.forEach(stop=>stop());
+  },[rawEvents,firebaseUser?.uid,phoneClaimVerified]);
 
   // User Notifications listener
   useEffect(() => {
@@ -332,6 +348,7 @@ export default function App() {
 
     const checkDueReminders = () => {
       const now = new Date();
+      if(isQuietTime(profile,now))return;
       const todayStr = getTodayDateString();
 
       for (const evt of events) {
@@ -357,7 +374,7 @@ export default function App() {
     checkDueReminders();
     const interval = setInterval(checkDueReminders, 15000);
     return () => clearInterval(interval);
-  }, [events, profile?.otpVerified, profile?.notificationsEnabled, phoneClaimVerified]);
+  }, [events, profile, phoneClaimVerified]);
 
   const filteredEvents = useMemo(() => {
     return events.filter((evt) => {
@@ -494,6 +511,11 @@ export default function App() {
     const nextDates = !isDone ? [...filteredDates, todayStr].slice(-60) : filteredDates.slice(-60);
 
     try {
+      if (isSharedReminder(evt) && profile) {
+        await updateMemberReminder(evt,profile.uid,'toggle');
+        setActiveAlertEvent(null);
+        return;
+      }
       if (evt.scheduleType === 'once') {
         const nextStatus = evt.status === 'completed' ? 'active' : 'completed';
         await updateDoc(doc(db, 'events', evt.id), {
@@ -521,6 +543,11 @@ export default function App() {
 
   const handleQuickSnooze = async (evt: GroupEvent, minutes: number) => {
     try {
+      if (profile && isSharedReminder(evt)) {
+        await updateMemberReminder(evt,profile.uid,'snooze',minutes);
+        setActiveAlertEvent(null);
+        return;
+      }
       await updateDoc(doc(db, 'events', evt.id), {
         snoozedUntil: new Date(Date.now() + minutes * 60000).toISOString(),
         updatedAt: serverTimestamp(),
@@ -636,6 +663,7 @@ export default function App() {
             >
               Alerts{unreadAlertsCount > 0 ? ` (${unreadAlertsCount})` : ''}
             </button>
+            <button type="button" onClick={()=>setActiveView('groups')} className={`whitespace-nowrap py-1 ${activeView==='groups'?'text-[#2D6A5E] underline underline-offset-8 decoration-2':'text-[#4F625B]'}`}>Groups</button>
           </nav>
 
           {/* Zone 3: 1 Primary CTA */}
@@ -644,6 +672,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setEditingEvent(null);
+                setInitialGroup(null);
                 setInitialTemplate(null);
                 setInitialAiDraft(null);
                 setShowEventModal(true);
@@ -771,6 +800,7 @@ export default function App() {
 
                     <PWAInstallButton variant="menu" />
 
+                    <button type="button" className="w-full text-left px-3 py-2 text-sm" onClick={()=>{setShowQuietSettings(true);setShowAccountMenu(false);}}>Quiet hours</button>
                     <button
                       type="button"
                       onClick={() => void signOutWorkspace()}
@@ -958,6 +988,8 @@ export default function App() {
           </div>
         )}
 
+        {activeView === 'groups' && <GroupsView profile={profile} onNewReminder={group=>{setEditingEvent(null);setInitialTemplate(null);setInitialAiDraft(null);setInitialGroup(group);setShowEventModal(true);}}/>}
+
         {/* MAIN VIEW 1: REMINDERS & DETAIL SPLIT */}
         {activeView === 'reminders' && (
           <div className="space-y-5">
@@ -1089,6 +1121,7 @@ export default function App() {
                         type="button"
                         onClick={() => {
                           setEditingEvent(null);
+                setInitialGroup(null);
                           setInitialTemplate(null);
                           setInitialAiDraft(null);
                           setShowEventModal(true);
@@ -1118,6 +1151,7 @@ export default function App() {
                     <QuickTemplates
                       onSelectTemplate={(tpl) => {
                         setEditingEvent(null);
+                setInitialGroup(null);
                         setInitialAiDraft(null);
                         setInitialTemplate(tpl);
                         setShowEventModal(true);
@@ -1315,7 +1349,7 @@ export default function App() {
       </main>
 
       {/* Mobile Bottom Thumb Navigation */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#DDE5DF] grid grid-cols-4 h-16 pb-safe">
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#DDE5DF] grid grid-cols-5 h-16 pb-safe">
         <button
           type="button"
           onClick={() => setActiveView('reminders')}
@@ -1348,6 +1382,9 @@ export default function App() {
             Alerts{unreadAlertsCount > 0 ? ` (${unreadAlertsCount})` : ''}
           </span>
         </button>
+        <button type="button" onClick={()=>setActiveView('groups')} className={`flex flex-col items-center justify-center gap-1 ${activeView==='groups'?'text-[#2D6A5E] font-semibold':'text-[#6B7D76]'}`}>
+          <Users className="w-5 h-5"/><span className="text-[10px]">Groups</span>
+        </button>
         <button
           type="button"
           onClick={() => setShowGuide(true)}
@@ -1367,21 +1404,26 @@ export default function App() {
       )}
 
       {/* Modals */}
+      {showQuietSettings&&<div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"><form className="bg-white rounded-2xl p-5 space-y-4 w-full max-w-sm" onSubmit={async e=>{e.preventDefault();const form=new FormData(e.currentTarget);try{await updateDoc(doc(db,'users',profile.uid),{quietHoursEnabled:form.get('enabled')==='on',quietStart:String(form.get('start')),quietEnd:String(form.get('end')),quietTimeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,updatedAt:serverTimestamp()});setShowQuietSettings(false);}catch(error){window.alert('Could not save quiet hours. Please retry.');}}}><h2 className="font-bold text-lg">Quiet hours</h2><label className="flex gap-2"><input type="checkbox" name="enabled" defaultChecked={profile.quietHoursEnabled}/>Mute alerts during quiet hours</label><label className="block">From <input required type="time" name="start" defaultValue={profile.quietStart||'22:00'}/></label><label className="block">Until <input required type="time" name="end" defaultValue={profile.quietEnd||'07:00'}/></label><p className="text-xs">Quiet hours suppress alerts; reminders stay in your calendar.</p><div className="flex gap-2"><button className="rounded-xl bg-[#2D6A5E] text-white px-4 py-2">Save</button><button type="button" onClick={()=>setShowQuietSettings(false)}>Cancel</button></div></form></div>}
+
       {showEventModal && (
         <EventModal
           profile={profile}
           existingEvent={editingEvent}
+          initialGroup={initialGroup}
           initialTemplate={initialTemplate}
           initialAiDraft={initialAiDraft}
           onClose={() => {
             setShowEventModal(false);
             setEditingEvent(null);
+                setInitialGroup(null);
             setInitialTemplate(null);
             setInitialAiDraft(null);
           }}
           onSaved={(evtId, newInvites) => {
             setShowEventModal(false);
             setEditingEvent(null);
+                setInitialGroup(null);
             setInitialTemplate(null);
             setInitialAiDraft(null);
             setSelectedEventId(evtId);
@@ -1409,6 +1451,7 @@ export default function App() {
           onCreateFromAi={(parsed) => {
             setShowAiDrawer(false);
             setEditingEvent(null);
+                setInitialGroup(null);
             setInitialTemplate(null);
             setInitialAiDraft(parsed);
             setShowEventModal(true);

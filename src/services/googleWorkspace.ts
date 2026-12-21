@@ -64,7 +64,11 @@ function toGoogleCalendarPayload(evt: GroupEvent) {
   const recurrence: string[] = [];
   if (evt.scheduleType === 'daily') {
     recurrence.push('RRULE:FREQ=DAILY');
-  } else if (evt.scheduleType === 'weekly' && evt.repeatDays.length > 0) {
+  } else if (evt.scheduleType === 'monthly') {
+      recurrence.push('RRULE:FREQ=MONTHLY;BYMONTHDAY='+evt.startDate.slice(8));
+    } else if (evt.scheduleType === 'yearly') {
+      recurrence.push('RRULE:FREQ=YEARLY');
+    } else if (evt.scheduleType === 'weekly' && evt.repeatDays.length > 0) {
     const byDay = evt.repeatDays.map((d) => RRULE_DAYS[d]).filter(Boolean).join(',');
     if (byDay) recurrence.push(`RRULE:FREQ=WEEKLY;BYDAY=${byDay}`);
   }

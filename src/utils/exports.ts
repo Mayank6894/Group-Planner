@@ -59,6 +59,10 @@ export function generateIcsCalendarContent(events: GroupEvent[]): string {
     );
     if (evt.scheduleType === 'daily') {
       lines.push('RRULE:FREQ=DAILY');
+    } else if (evt.scheduleType === 'monthly') {
+      lines.push('RRULE:FREQ=MONTHLY;BYMONTHDAY='+evt.startDate.slice(8));
+    } else if (evt.scheduleType === 'yearly') {
+      lines.push('RRULE:FREQ=YEARLY');
     } else if (evt.scheduleType === 'weekly' && evt.repeatDays.length > 0) {
       const days = evt.repeatDays.map((d) => ICS_DAYS[d]).filter(Boolean).join(',');
       if (days) lines.push(`RRULE:FREQ=WEEKLY;BYDAY=${days}`);

@@ -87,7 +87,7 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'uid', 'fullName', 'email', 'mobileNumber', 'gender',
-        'otpVerified', 'notificationsEnabled', 'preferredTheme', 'upiId',
+        'otpVerified', 'notificationsEnabled', 'preferredTheme', 'upiId', 'quietHoursEnabled', 'quietStart', 'quietEnd', 'quietTimeZone',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.uid)
@@ -100,6 +100,10 @@ service cloud.firestore {
       && request.auth.token.phone_verified == true
       && request.auth.token.verified_mobile == data.mobileNumber
       && data.notificationsEnabled is bool
+      && (!('quietHoursEnabled' in data) || data.quietHoursEnabled is bool)
+      && (!('quietStart' in data) || (data.quietStart is string && data.quietStart.matches('^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$')))
+      && (!('quietEnd' in data) || (data.quietEnd is string && data.quietEnd.matches('^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$')))
+      && (!('quietTimeZone' in data) || (data.quietTimeZone is string && data.quietTimeZone.size() <= 64))
       && (!('preferredTheme' in data) || data.preferredTheme in ['sage', 'sand', 'evening'])
       && (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100))
       && data.createdAt is timestamp
@@ -145,7 +149,7 @@ service cloud.firestore {
         'startDate', 'reminderTime', 'scheduleType', 'repeatDays', 'notifyBeforeMinutes',
         'snoozeDefaultMinutes', 'soundEnabled', 'status', 'snoozedUntil', 'lastCompletedDate',
         'completedDates', 'medicineDosage', 'policyNumber', 'premiumAmount', 'clientContact',
-        'googleCalendarEventId', 'googleDriveFileUrl', 'timeZone',
+        'googleCalendarEventId', 'googleDriveFileUrl', 'timeZone', 'groupId',
         'createdAt', 'updatedAt'
       ])
       && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
@@ -160,7 +164,7 @@ service cloud.firestore {
       && data.participantIds.toSet().size() == data.participantIds.size()
       && data.startDate is string && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
       && data.reminderTime is string && data.reminderTime.matches('^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$')
-      && data.scheduleType in ['once', 'daily', 'weekly', 'yearly']
+      && data.scheduleType in ['once', 'daily', 'weekly', 'monthly', 'yearly']
       && data.repeatDays is list && data.repeatDays.size() <= 7
       && data.repeatDays.toSet().hasOnly([0, 1, 2, 3, 4, 5, 6])
       && (data.scheduleType != 'weekly' || data.repeatDays.size() > 0)
@@ -178,6 +182,7 @@ service cloud.firestore {
       && (!('googleCalendarEventId' in data) || (data.googleCalendarEventId is string && data.googleCalendarEventId.size() <= 200))
       && (!('googleDriveFileUrl' in data) || (data.googleDriveFileUrl is string && data.googleDriveFileUrl.size() <= 300))
       && (!('timeZone' in data) || (data.timeZone is string && data.timeZone.size() >= 1 && data.timeZone.size() <= 64))
+      && (!('groupId' in data) || isValidId(data.groupId))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -210,12 +215,16 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'title', 'assigneeUid', 'assigneeName', 'dueTime', 'completed',
-        'completedByUid', 'createdByUid', 'createdAt', 'updatedAt'
+        'completedByUid', 'createdByUid', 'createdAt', 'updatedAt', 'recurrence', 'recurrenceAnchorDay', 'lastCompletedAt'
       ])
       && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
       && data.assigneeUid is string && data.assigneeUid.size() <= 128
       && data.assigneeName is string && data.assigneeName.size() >= 1 && data.assigneeName.size() <= 80
       && data.dueTime is string && data.dueTime.size() <= 32
+      && (!('recurrence' in data) || data.recurrence in ['none','daily','weekly','monthly','yearly'])
+      && (!('recurrence' in data) || data.recurrence == 'none' || data.dueTime.size() > 0)
+      && (!('recurrenceAnchorDay' in data) || (data.recurrenceAnchorDay is int && data.recurrenceAnchorDay >= 1 && data.recurrenceAnchorDay <= 31))
+      && (!('lastCompletedAt' in data) || data.lastCompletedAt is timestamp)
       && data.completed is bool
       && data.completedByUid is string && data.completedByUid.size() <= 128
       && isValidId(data.createdByUid)
@@ -332,7 +341,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'fullName', 'email', 'mobileNumber', 'gender', 'otpVerified',
-          'notificationsEnabled', 'preferredTheme', 'upiId', 'updatedAt'
+          'notificationsEnabled', 'preferredTheme', 'upiId', 'quietHoursEnabled', 'quietStart', 'quietEnd', 'quietTimeZone', 'updatedAt'
         ]);
       allow delete: if false;
 
@@ -415,6 +424,25 @@ service cloud.firestore {
       allow delete: if isValidId(inviteCode) && isSignedIn() && existing().inviterId == request.auth.uid;
     }
 
+    // Groups and join requests are written exclusively through verified server routes.
+    match /groups/{groupId} {
+      allow read: if isVerifiedUser() && request.auth.uid in resource.data.memberIds;
+      allow create, update, delete: if false;
+      match /requests/{uid} {
+        allow read: if isVerifiedUser() && (request.auth.uid == uid ||
+          get(/databases/$(database)/documents/groups/$(groupId)).data.ownerId == request.auth.uid);
+        allow create, update, delete: if false;
+      }
+    }
+    function groupDoc(groupId) {
+      return get(/databases/$(database)/documents/groups/$(groupId)).data;
+    }
+    function isOwnedGroupEvent(data) {
+      return 'groupId' in data && isValidId(data.groupId) &&
+        groupDoc(data.groupId).ownerId == request.auth.uid &&
+        groupDoc(data.groupId).memberIds == data.participantIds;
+    }
+
     // Group Events & Subcollections
     match /events/{eventId} {
       allow get: if isValidId(eventId) && isSignedIn() && (
@@ -428,8 +456,7 @@ service cloud.firestore {
       allow create: if isValidId(eventId) && isVerifiedUser()
         && isValidGroupEvent(incoming())
         && incoming().ownerId == request.auth.uid
-        && incoming().participantIds.size() == 1
-        && incoming().participantIds[0] == request.auth.uid
+        && ((!('groupId' in incoming()) && incoming().participantIds == [request.auth.uid]) || isOwnedGroupEvent(incoming()))
         && incoming().status == 'active'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
@@ -459,6 +486,8 @@ service cloud.firestore {
           // Action 2: Any non-viewer member snoozing, linking Calendar/Drive, or marking today's checkoff
           (
             isNonViewerMember(eventId)
+            && existing().participantIds.size() == 1
+            && !('groupId' in existing())
             && incoming().participantIds == existing().participantIds
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'snoozedUntil', 'lastCompletedDate', 'completedDates',
@@ -468,7 +497,8 @@ service cloud.firestore {
           ||
           // Action 3: Invited user joining event via valid pending invite atomically
           (
-            !(request.auth.uid in existing().participantIds)
+            !('groupId' in existing())
+            && !(request.auth.uid in existing().participantIds)
             && request.auth.uid in incoming().participantIds
             && incoming().participantIds.hasAll(existing().participantIds)
             && incoming().participantIds.size() == existing().participantIds.size() + 1
@@ -492,6 +522,27 @@ service cloud.firestore {
       // Recursive deletion is exclusively the authenticated server endpoint.
       allow delete: if false;
 
+      // Each participant owns only their own reminder receipt. No member can complete
+      // or snooze another member's occurrence.
+      match /memberStates/{uid} {
+        function validState(data) {
+          return data.keys().hasAll(['uid','lastCompletedDate','completedDates','snoozedUntil','seenDate','updatedAt'])
+            && data.keys().hasOnly(['uid','lastCompletedDate','completedDates','snoozedUntil','seenDate','updatedAt'])
+            && data.uid == uid && isValidId(uid)
+            && data.lastCompletedDate is string && data.lastCompletedDate.size() <= 10
+            && data.completedDates is list && data.completedDates.size() <= 60
+            && data.snoozedUntil is string && data.snoozedUntil.size() <= 40
+            && data.seenDate is string && data.seenDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+            && data.updatedAt == request.time;
+        }
+        allow read: if isEventMember(eventId);
+        allow create: if isVerifiedUser() && isOwner(uid) && isEventMember(eventId) && validState(incoming())
+          && (isNonViewerMember(eventId) || (incoming().lastCompletedDate == '' && incoming().completedDates.size() == 0 && incoming().snoozedUntil == ''));
+        allow update: if isVerifiedUser() && isOwner(uid) && isEventMember(eventId) && validState(incoming())
+          && (isNonViewerMember(eventId) || incoming().diff(existing()).affectedKeys().hasOnly(['seenDate','updatedAt']));
+        allow delete: if false;
+      }
+
       // Subcollection: Participants
       match /participants/{participantId} {
         allow get: if isValidId(eventId) && isValidId(participantId) && isEventMember(eventId);
@@ -499,22 +550,33 @@ service cloud.firestore {
         allow create: if isValidId(eventId) && isValidId(participantId) && isVerifiedUser()
           && isValidParticipant(incoming())
           && incoming().uid == participantId
-          && incoming().uid == request.auth.uid
           && incoming().joinedAt == request.time
           && incoming().updatedAt == request.time
           && (
             (
-              incoming().role == 'organizer'
+              incoming().uid == request.auth.uid
+              && incoming().role == 'organizer'
               && incoming().inviteCode == ''
               && incoming().canEditEvent == true
               && incoming().canAssignTasks == true
               && incoming().canSplitExpenses == true
               && incoming().canUploadMedia == true
-              && getAfter(/databases/$(database)/documents/events/$(eventId)).data.ownerId == request.auth.uid
+              && eventAfter(eventId).ownerId == request.auth.uid
             )
             ||
             (
-              incoming().inviteCode != ''
+              !exists(/databases/$(database)/documents/events/$(eventId))
+              && isOwnedGroupEvent(eventAfter(eventId))
+              && participantId != request.auth.uid
+              && participantId in eventAfter(eventId).participantIds
+              && incoming().role == 'participant' && incoming().inviteCode == ''
+              && !incoming().canEditEvent && !incoming().canAssignTasks
+              && incoming().canSplitExpenses && incoming().canUploadMedia
+            )
+            ||
+            (
+              incoming().uid == request.auth.uid
+              && incoming().inviteCode != ''
               && exists(/databases/$(database)/documents/invites/$(incoming().inviteCode))
               && get(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.eventId == eventId
               && get(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.status == 'pending'
@@ -554,6 +616,7 @@ service cloud.firestore {
           && canAssignTasks(eventId)
           && incoming().assigneeUid in eventDoc(eventId).participantIds
           && incoming().completed == false && incoming().completedByUid == ''
+          && !('lastCompletedAt' in incoming())
           && incoming().createdByUid == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -574,6 +637,7 @@ service cloud.firestore {
             (
               isNonViewerMember(eventId)
               && existing().assigneeUid == request.auth.uid
+              && (!('recurrence' in existing()) || existing().recurrence == 'none')
               && ((incoming().completed == true && incoming().completedByUid == request.auth.uid)
                 || (incoming().completed == false && incoming().completedByUid == ''))
               && incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'completedByUid', 'updatedAt'])

@@ -47,8 +47,8 @@ export async function listenForForegroundPush(onNotification: (title: string, bo
   if (!(await isSupported())) return () => undefined;
   const { getMessaging } = await import('firebase/messaging');
   return onMessage(getMessaging(getApp()), (payload) => {
-    const title = payload.notification?.title || 'Group Planner reminder';
-    const body = payload.notification?.body || 'You have an upcoming reminder.';
+    const title = payload.data?.title || payload.notification?.title || 'Group Planner reminder';
+    const body = payload.data?.body || payload.notification?.body || 'You have an upcoming reminder.';
     onNotification(title, body);
   });
 }

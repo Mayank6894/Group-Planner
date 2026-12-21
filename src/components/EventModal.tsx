@@ -36,6 +36,7 @@ import type {
   InviteRole,
   RolePermissions,
   ScheduleType,
+  SharedGroup,
   UserProfile,
 } from '../types';
 import { rememberInvitePhone } from '../utils/invitePhoneCache';
@@ -64,6 +65,7 @@ interface QueuedMediaFile {
 
 interface EventModalProps {
   profile: UserProfile;
+  initialGroup?: SharedGroup | null;
   existingEvent?: GroupEvent | null;
   initialTemplate?: ReminderTemplate | null;
   initialAiDraft?: ParsedAiReminder | null;
@@ -89,6 +91,7 @@ function detectMediaKind(mime: string): 'photo' | 'video' | 'audio' {
 
 export const EventModal: React.FC<EventModalProps> = ({
   profile,
+  initialGroup,
   existingEvent,
   initialTemplate,
   initialAiDraft,
@@ -210,7 +213,7 @@ export const EventModal: React.FC<EventModalProps> = ({
     if (parsed.reminderTime && VALIDATION_LIMITS.TIME_PATTERN.test(parsed.reminderTime)) {
       setReminderTime(parsed.reminderTime);
     }
-    if (parsed.scheduleType === 'once' || parsed.scheduleType === 'daily' || parsed.scheduleType === 'weekly' || parsed.scheduleType === 'yearly') {
+    if (parsed.scheduleType === 'once' || parsed.scheduleType === 'daily' || parsed.scheduleType === 'weekly' || parsed.scheduleType === 'yearly' || parsed.scheduleType === 'monthly') {
       setScheduleType(parsed.scheduleType);
     }
     if (Array.isArray(parsed.repeatDays)) {
@@ -521,7 +524,8 @@ export const EventModal: React.FC<EventModalProps> = ({
         category,
         ownerId: profile.uid,
         ownerName: profile.fullName,
-        participantIds: [profile.uid],
+        participantIds: initialGroup?.memberIds ?? [profile.uid],
+        ...(initialGroup ? {groupId:initialGroup.id} : {}),
         startDate,
         reminderTime,
         scheduleType,
@@ -552,8 +556,17 @@ export const EventModal: React.FC<EventModalProps> = ({
         updatedAt: serverTimestamp(),
       });
 
+      if (initialGroup) {
+        for (const uid of initialGroup.memberIds) {
+          if (uid === profile.uid) continue;
+          batch.set(doc(db, 'events',eventId,'participants',uid), {
+            uid,displayName:initialGroup.memberNames[uid] || 'Member',role:'participant',inviteCode:'',
+            canEditEvent:false,canAssignTasks:false,canSplitExpenses:true,canUploadMedia:true,joinedAt:serverTimestamp(),updatedAt:serverTimestamp(),
+          });
+        }
+      }
       const createdInvites: CreatedInviteLink[] = [];
-      for (const row of draftInvites) {
+      for (const row of initialGroup ? [] : draftInvites) {
         const code = makeId('inv');
         rememberInvitePhone(code, row.mobile);
         createdInvites.push({
@@ -645,6 +658,7 @@ export const EventModal: React.FC<EventModalProps> = ({
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-5">
+          {initialGroup && <p className="rounded-xl bg-[#EFF4F0] p-3 text-sm text-[#1F4E45]">Shared with <strong>{initialGroup.name}</strong> · {initialGroup.memberIds.length} approved members</p>}
           {/* Unified Start Mode Switcher (replaces stacked AI + Templates + Event/Task boxes) */}
           {!isEditing && (
             <div className="space-y-3">
@@ -945,6 +959,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                   <option value="once">One-time reminder</option>
                   <option value="daily">Daily at this time</option>
                   <option value="weekly">Weekly on selected days</option>
+                  <option value="monthly">Every month (same day)</option>
                   <option value="yearly">Every year (birthdays & anniversaries)</option>
                 </select>
               </div>
@@ -1155,7 +1170,7 @@ export const EventModal: React.FC<EventModalProps> = ({
               </div>
             )}
 
-            {!isEditing && showInviteSection && (
+            {!isEditing && !initialGroup && showInviteSection && (
               <div className="rounded-2xl bg-[#F6F8F6] border border-[#DDE5DF] p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#1A2421]">

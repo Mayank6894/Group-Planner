@@ -1,3 +1,6 @@
+import { type TaskRecurrence, isQuietTime } from '../utils/scheduling';
+import { groupApi } from '../services/groupApi';
+import { isSharedReminder, reminderDate, updateMemberReminder } from '../services/memberState';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
@@ -69,6 +72,7 @@ import type {
   EventParticipant,
   EventTask,
   GroupEvent,
+  MemberReminderState,
   InviteRole,
   ParticipantRole,
   RolePermissions,
@@ -119,6 +123,12 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
   const [logs, setLogs] = useState<EventLog[]>([]);
   const [expenses, setExpenses] = useState<EventExpense[]>([]);
   const [mediaItems, setMediaItems] = useState<EventMedia[]>([]);
+  const [memberStates,setMemberStates]=useState<MemberReminderState[]>([]);
+  useEffect(()=>{
+    if (!isSharedReminder(event)) return;
+    void updateMemberReminder(event,profile.uid,'seen').catch(()=>undefined);
+    return onSnapshot(collection(db,'events',event.id,'memberStates'),s=>setMemberStates(s.docs.map(d=>d.data() as MemberReminderState)),()=>undefined);
+  },[event.id,profile.uid]);
   const [mediaSources, setMediaSources] = useState<Record<string, string>>({});
   const [invites, setInvites] = useState<EventInvite[]>([]);
 
@@ -140,6 +150,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
   const [taskTitle, setTaskTitle] = useState('');
   const [taskAssigneeUid, setTaskAssigneeUid] = useState(profile.uid);
   const [taskDueTime, setTaskDueTime] = useState('');
+  const [taskRecurrence,setTaskRecurrence]=useState<TaskRecurrence>('none');
 
   // Activity / Medicine log state
   const [logKind, setLogKind] = useState<'taken' | 'skipped' | 'followup' | 'note'>(
@@ -378,6 +389,10 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
   const handleToggleCompleteToday = async () => {
     if (isViewer) return;
     try {
+      if (isSharedReminder(event)) {
+        await updateMemberReminder(event,profile.uid,'toggle');
+        flashNote('Your reminder status was updated.');return;
+      }
       const eventRef = doc(db, 'events', event.id);
       if (event.scheduleType === 'once') {
         const nextStatus = event.status === 'completed' ? 'active' : 'completed';
@@ -408,6 +423,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
     if (isViewer) return;
     const until = new Date(Date.now() + minutes * 60000).toISOString();
     try {
+      if (isSharedReminder(event)) {await updateMemberReminder(event,profile.uid,'snooze',minutes);flashNote(`Snoozed for you for ${minutes} minutes.`);return;}
       await updateDoc(doc(db, 'events', event.id), {
         snoozedUntil: until,
         updatedAt: serverTimestamp(),
@@ -581,6 +597,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
     if (!canAssignTasks) return;
     const cleanTitle = taskTitle.trim().slice(0, VALIDATION_LIMITS.MAX_TASK_TITLE);
     if (!cleanTitle) return;
+    if(taskRecurrence!=='none'&&!taskDueTime){setActionError('A recurring task requires a due date and time.');return;}
 
     const assignee = participants.find((p) => p.uid === taskAssigneeUid);
     const taskId = makeId('tsk');
@@ -590,6 +607,8 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
         assigneeUid: assignee?.uid || profile.uid,
         assigneeName: assignee?.displayName || profile.fullName,
         dueTime: taskDueTime ? new Date(taskDueTime).toISOString() : '',
+        recurrence:taskRecurrence,
+        recurrenceAnchorDay:taskDueTime?new Date(taskDueTime).getUTCDate():1,
         completed: false,
         completedByUid: '',
         createdByUid: profile.uid,
@@ -598,6 +617,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
       });
       setTaskTitle('');
       setTaskDueTime('');
+      setTaskRecurrence('none');
       await notifyOtherParticipants(
         `New task in ${event.title}`,
         `${profile.fullName} assigned "${cleanTitle}" to ${assignee?.displayName || profile.fullName}.`,
@@ -613,12 +633,13 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
   useEffect(() => {
     const checkDueTasks = () => {
       const now = Date.now();
+      if(!profile.notificationsEnabled||isQuietTime(profile,new Date(now)))return;
       for (const task of tasks) {
         if (task.completed || task.assigneeUid !== profile.uid || !task.dueTime) continue;
         const dueAt = Date.parse(task.dueTime);
         if (!Number.isFinite(dueAt) || dueAt > now || now - dueAt >= 5 * 60 * 1000) continue;
-        if (triggeredTaskRemindersRef.current.has(task.id)) continue;
-        triggeredTaskRemindersRef.current.add(task.id);
+        if (triggeredTaskRemindersRef.current.has(task.id+':'+task.dueTime)) continue;
+        triggeredTaskRemindersRef.current.add(task.id+':'+task.dueTime);
         void showSystemNotification('Task due', task.title, `task-${task.id}`);
       }
     };
@@ -630,6 +651,10 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
   const handleToggleTask = async (task: EventTask) => {
     if (isViewer || task.assigneeUid !== profile.uid) return;
     try {
+      if(task.recurrence&&task.recurrence!=='none'){
+        await groupApi(`/api/events/${event.id}/tasks/${task.id}/complete`,{dueTime:task.dueTime});
+        flashNote('Task completed; next occurrence scheduled.');return;
+      }
       await updateDoc(doc(db, 'events', event.id, 'tasks', task.id), {
         completed: !task.completed,
         completedByUid: !task.completed ? profile.uid : '',
@@ -671,7 +696,8 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
       });
 
       if (kind === 'taken') {
-        await updateDoc(doc(db, 'events', event.id), {
+        if (isSharedReminder(event)) await updateMemberReminder(event,profile.uid,'complete');
+        else await updateDoc(doc(db, 'events', event.id), {
           lastCompletedDate: todayStr,
           completedDates: nextCompletedDates(true),
           snoozedUntil: '',
@@ -1089,6 +1115,8 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
       const days = event.repeatDays.map((d) => WEEKDAY_SHORT[d]).join(', ');
       return `Weekly (${days}) at ${timeStr}`;
     }
+    if(event.scheduleType==='monthly')return `Monthly on day ${event.startDate.slice(8)} (last day if shorter) at ${timeStr}`;
+    if(event.scheduleType==='yearly')return `Yearly on ${event.startDate.slice(5)} at ${timeStr}`;
     return `${event.startDate} at ${timeStr}`;
   }, [event]);
 
@@ -1587,6 +1615,9 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
                   className="mt-1 w-full rounded-xl border border-[#CED9D2] bg-white px-3 py-2 text-xs text-[#1A2421]"
                 />
               </label>
+              <label className="sm:col-span-3 text-xs">Repeat
+                <select value={taskRecurrence} onChange={e=>setTaskRecurrence(e.target.value as TaskRecurrence)} className="w-full rounded-xl border bg-white px-2 py-2">{['none','daily','weekly','monthly','yearly'].map(r=><option key={r} value={r}>{r==='none'?'One-time':r}</option>)}</select>
+              </label>
               <button
                 type="submit"
                 className="sm:col-span-2 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#2D6A5E] px-3 py-2 text-xs font-medium text-white hover:bg-[#24574D] cursor-pointer"
@@ -1631,7 +1662,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
                       </p>
                       <p className="text-xs text-[#6B7D76]">
                         Assigned to {task.assigneeName}
-                        {task.dueTime ? ` · Due ${task.dueTime}` : ''}
+                        {task.dueTime ? ` · Due ${new Date(task.dueTime).toLocaleString()}` : ''}{task.recurrence&&task.recurrence!=='none'?` · ${task.recurrence}`:''}
                       </p>
                     </div>
                   </button>
@@ -2262,6 +2293,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
                           {p.displayName} {p.uid === profile.uid ? '(You)' : ''}
                         </p>
                         <p className="text-xs text-[#6B7D76] capitalize">Role: {p.role}</p>
+                        {isSharedReminder(event)&&(()=>{const state=memberStates.find(m=>m.uid===p.uid);const day=reminderDate(event);return <p className="text-xs text-[#2D6A5E]">{state?.lastCompletedDate===day?'Completed':state?.snoozedUntil&&Date.parse(state.snoozedUntil)>Date.now()?'Snoozed until '+new Date(state.snoozedUntil).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):state?.seenDate===day?'Seen':'Not seen'}</p>})()}
                       </div>
                       {isOrganizer && p.uid !== event.ownerId && (
                         <div className="flex items-center gap-2">

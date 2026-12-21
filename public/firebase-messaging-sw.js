@@ -13,9 +13,9 @@ firebase.initializeApp({
 
 const messaging = firebase.messaging();
 messaging.onBackgroundMessage((payload) => {
-  const title = payload.notification?.title || 'Group Planner reminder';
+  const title = payload.data?.title || payload.notification?.title || 'Group Planner reminder';
   const options = {
-    body: payload.notification?.body || 'You have an upcoming reminder.',
+    body: payload.data?.body || payload.notification?.body || 'You have an upcoming reminder.',
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
     data: payload.data || {},
@@ -26,7 +26,9 @@ messaging.onBackgroundMessage((payload) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const target = event.notification.data?.url || '/';
+  const raw = event.notification.data?.url || '/';
+  const target = new URL(raw,self.location.origin);
+  if(target.origin!==self.location.origin)return;
   event.waitUntil((async () => {
     const windows = await clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of windows) {

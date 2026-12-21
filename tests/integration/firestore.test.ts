@@ -49,3 +49,22 @@ test('users cannot read another private profile or write server-only collections
   await assertFails(setDoc(doc(db('guest'),'otpChallenges','guest'),{codeHash:'bogus'}));
   await assertFails(setDoc(doc(db('guest'),'pushTokenOwners','fake'),{uid:'guest'}));
 });
+test('permanent group event creates approved participants and prevents membership spoofing',async()=>{
+  await env.withSecurityRulesDisabled(async c=>{await setDoc(doc(c.firestore(),'groups','group'),{name:'Family',ownerId:'owner',memberIds:['owner','guest'],memberNames:{owner:'Owner',guest:'Guest'}});});
+  const owner=db('owner'),guest=db('guest');
+  await assertFails(setDoc(doc(guest,'groups','other'),{ownerId:'guest',memberIds:['guest']}));
+  await assertSucceeds(getDoc(doc(guest,'groups','group')));
+  await assertFails(getDoc(doc(db('stranger'),'groups','group')));
+  const batch=writeBatch(owner);
+  batch.set(doc(owner,'events','event'),{...event,groupId:'group',participantIds:['owner','guest'],scheduleType:'monthly'});
+  batch.set(doc(owner,'events','event','participants','owner'),participant('owner','organizer'));
+  batch.set(doc(owner,'events','event','participants','guest'),{...participant('guest','participant'),canSplitExpenses:true,canUploadMedia:true});
+  await assertSucceeds(batch.commit());
+  await assertSucceeds(getDoc(doc(guest,'events','event')));
+  const state={uid:'guest',lastCompletedDate:'2026-12-21',completedDates:['2026-12-21'],snoozedUntil:'',seenDate:'2026-12-21',updatedAt:serverTimestamp()};
+  await assertSucceeds(setDoc(doc(guest,'events','event','memberStates','guest'),state));
+  await assertFails(setDoc(doc(owner,'events','event','memberStates','guest'),{...state,lastCompletedDate:''}));
+  await assertFails(setDoc(doc(db('stranger'),'events','event','memberStates','stranger'),{...state,uid:'stranger'}));
+  await assertFails(updateDoc(doc(guest,'events','event'),{snoozedUntil:'2026-12-21T12:00:00Z',updatedAt:serverTimestamp()}));
+  await assertSucceeds(getDoc(doc(owner,'events','event','memberStates','guest')));
+});
