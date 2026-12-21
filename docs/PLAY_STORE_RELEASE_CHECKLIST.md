@@ -12,15 +12,18 @@ This checklist tracks release work; a checked item should be marked complete onl
 - [ ] Configure and test Firebase Admin credentials, Twilio credentials and production secrets.
 - [ ] Deploy Firestore rules and run emulator-based authorization tests, including regression tests for existing users and event owners.
 - [ ] Move uploads from local disk to private durable object storage before using ephemeral or multi-instance hosting.
-- [ ] Test event deletion and participant leave flows for orphaned subcollections and stale membership.
+- [x] Add server-side participant leave and recursive event deletion, including cleanup of local media files and invite/dispatch records.
+- [ ] Test leave/deletion flows against production storage and validate cleanup after partial failures.
 
 ## Phase 2 — Reminder reliability
 - [x] Improve client-side catch-up window after temporary tab suspension.
-- [ ] Implement a deployed server-side scheduler for recurring reminders and task due times.
-- [ ] Configure FCM/Web Push with VAPID credentials and a production service worker.
-- [ ] Add delivery deduplication, snooze/reschedule handling, timezone policy and notification preferences.
+- [x] Add timezone-aware event occurrence calculation and a protected server-side dispatcher endpoint for recurring reminders and task due times.
+- [ ] Deploy a Cloud Scheduler job to call the dispatcher every minute and verify delivery in production.
+- [x] Add FCM token registration, foreground handling and a background messaging service worker.
+- [ ] Configure VAPID credentials, Firebase Cloud Messaging and production service-worker delivery.
+- [x] Add Firestore-backed delivery deduplication, snooze handling, event timezone policy and user notification preferences.
 - [ ] Test delivery with the app closed, device offline, browser suspended and across timezones.
-- **Important:** Current client-side reminders are not guaranteed when the app is closed.
+- **Important:** Background delivery code is present, but closed-app reminders are not production-ready until VAPID, FCM, Cloud Scheduler and hosting secrets are configured and end-to-end tested.
 
 ## Phase 3 — UI/UX
 - [x] Align the onboarding title with the official app name.
@@ -29,16 +32,19 @@ This checklist tracks release work; a checked item should be marked complete onl
 - [ ] Validate all screens on real Android devices and common screen sizes.
 
 ## Phase 4 — Product features
-- [ ] Complete birthday/anniversary and shopping/list workflows if included in the final product scope.
+- [x] Add birthday/anniversary annual reminders and a Shopping List event category using shared tasks.
 - [x] Add structured task due date/time input and in-app alerts while the event detail screen remains open.
-- [ ] Add background task due-time notifications and recurring task support.
-- [ ] Add timezone-aware schedules and event pagination.
+- [x] Add server-dispatched background due-time notifications for one-time tasks.
+- [ ] Add recurring task support and verify task rescheduling.
+- [x] Store event timezone and support yearly birthday/anniversary recurrence.
+- [ ] Add event pagination.
 - [ ] Test invitations, role changes, expense splits, media and Google Workspace flows end-to-end.
 
 ## Phase 5 — Store and production release
 - [ ] Complete and publish the Privacy Policy at a stable public HTTPS URL.
 - [ ] Complete Terms of Use and operator/support details.
-- [ ] Implement and test account deletion and data export.
+- [x] Implement a recent-auth account deletion endpoint and Settings action for profiles, owned events, shared membership, invites, notifications and local media.
+- [ ] Test account deletion against production storage/backups and implement personal data export.
 - [ ] Complete Google Play Data safety form and app content declarations.
 - [ ] Verify app signing, package ID, target SDK, permissions and release build.
 - [ ] Prepare icon, feature graphic, screenshots, short/full descriptions and localized listing.

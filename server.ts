@@ -6,6 +6,8 @@ import { GoogleGenAI, Type } from '@google/genai';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
+import { getMessaging } from 'firebase-admin/messaging';
+import { getDueEventOccurrence, isTaskDueInWindow } from './src/utils/scheduling';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -40,6 +42,7 @@ const ttsAi = geminiApiKey
 
 interface FirebaseAppletConfig {
   projectId?: string;
+  firestoreDatabaseId?: string;
 }
 
 function loadFirebaseConfig(): FirebaseAppletConfig {
@@ -63,20 +66,22 @@ const adminApp = isValidProject
     ? getApp()
     : initializeApp({ projectId: firebaseConfig.projectId })
   : null;
-const adminDb = adminApp ? getFirestore(adminApp) : null;
+const adminDb = adminApp ? getFirestore(adminApp, firebaseConfig.firestoreDatabaseId || '(default)') : null;
 
 interface AuthenticatedRequest extends Request {
   authUid?: string;
   authEmail?: string;
+  authTime?: number;
 }
 
-async function verifyBearerToken(token: string): Promise<{ uid: string; email: string } | null> {
+async function verifyBearerToken(token: string): Promise<{ uid: string; email: string; authTime: number } | null> {
   if (!adminApp || !token) return null;
   try {
-    const decoded = await getAuth(adminApp).verifyIdToken(token);
+    const decoded = await getAuth(adminApp).verifyIdToken(token, true);
     return {
       uid: decoded.uid,
       email: typeof decoded.email === 'string' ? decoded.email : '',
+      authTime: Number(decoded.auth_time || 0),
     };
   } catch {
     return null;
@@ -97,6 +102,7 @@ async function requireFirebaseAuth(req: AuthenticatedRequest, res: Response, nex
   }
   req.authUid = verified.uid;
   req.authEmail = verified.email;
+  req.authTime = verified.authTime;
   next();
 }
 
@@ -124,7 +130,7 @@ function rateLimitAi(req: AuthenticatedRequest, res: Response, next: NextFunctio
   next();
 }
 
-// OTP Store (in-memory with TTL and rate-limiting)
+// OTP challenge stored in Firestore with TTL and rate limiting
 interface OtpRecord {
   codeHash: string;
   mobileNumber: string;
@@ -133,7 +139,7 @@ interface OtpRecord {
   lastSentAt: number;
   sentCount: number;
 }
-const otpStore = new Map<string, OtpRecord>();
+
 
 function hashOtp(uid: string, mobile: string, code: string, pepper: string): string {
   return crypto.createHmac('sha256', pepper).update(`${uid}:${mobile}:${code}`).digest('hex');
@@ -199,6 +205,55 @@ async function startServer() {
     }
     socket.destroy();
   });
+
+  // Send push notifications only to users who opted in and still own a valid FCM token.
+  async function sendPushToUsers(uids: string[], title: string, body: string, eventId: string, dispatchId: string): Promise<number> {
+    if (!adminDb || !adminApp) return 0;
+    const tokenRecords: Array<{ uid: string; id: string; token: string }> = [];
+    for (const uid of [...new Set(uids)].slice(0, 25)) {
+      const userSnap = await adminDb.collection('users').doc(uid).get();
+      if (!userSnap.exists || userSnap.data()?.notificationsEnabled !== true) continue;
+      const tokenSnap = await adminDb.collection('users').doc(uid).collection('pushTokens').get();
+      for (const tokenDoc of tokenSnap.docs) {
+        const token = tokenDoc.data().token;
+        const owner = (await adminDb.collection('pushTokenOwners').doc(tokenDoc.id).get()).data();
+        if (owner?.uid !== uid) continue;
+        if (typeof token === 'string' && token.length > 30) tokenRecords.push({ uid, id: tokenDoc.id, token });
+      }
+    }
+    let delivered = 0;
+    const messaging = getMessaging(adminApp);
+    for (let i = 0; i < tokenRecords.length; i += 500) {
+      const chunk = tokenRecords.slice(i, i + 500);
+      const result = await messaging.sendEachForMulticast({
+        tokens: chunk.map((record) => record.token),
+        notification: { title, body },
+        data: { eventId, dispatchId, url: '/' },
+        webpush: { fcmOptions: { link: '/' }, notification: { tag: dispatchId, icon: '/pwa-192x192.png', badge: '/pwa-192x192.png' } },
+      });
+      delivered += result.successCount;
+      const invalid = result.responses.flatMap((response, index) =>
+        !response.success && ['messaging/registration-token-not-registered', 'messaging/invalid-registration-token'].includes(response.error?.code || '')
+          ? [chunk[index]]
+          : []
+      );
+      await Promise.all(invalid.map((record) =>
+        adminDb!.collection('users').doc(record.uid).collection('pushTokens').doc(record.id).delete()
+      ));
+    }
+    return delivered;
+  }
+
+  async function claimDispatch(dispatchId: string, data: Record<string, unknown>): Promise<boolean> {
+    if (!adminDb) return false;
+    const ref = adminDb.collection('notificationDispatches').doc(dispatchId);
+    return adminDb.runTransaction(async (tx) => {
+      const existing = await tx.get(ref);
+      if (existing.exists) return false;
+      tx.create(ref, { ...data, status: 'sending', createdAt: Date.now(), expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000) });
+      return true;
+    });
+  }
 
   // Connected WebSocket clients per UID
   const clientsByUid = new Map<string, Set<WebSocket>>();
@@ -274,8 +329,8 @@ async function startServer() {
     const uid = req.authUid!;
     const rawMobile = typeof req.body?.mobileNumber === 'string' ? req.body.mobileNumber.trim() : '';
     const mobile = rawMobile.replace(/[\s\-()]/g, '');
-    if (!/^\+?[0-9]{6,18}$/.test(mobile)) {
-      res.status(400).json({ error: 'Please enter a valid mobile number (6 to 18 digits).' }); return;
+    if (!/^\+[1-9][0-9]{6,14}$/.test(mobile)) {
+      res.status(400).json({ error: 'Please enter a valid international mobile number.' }); return;
     }
     const sid = process.env.TWILIO_ACCOUNT_SID || '';
     const secret = process.env.TWILIO_AUTH_TOKEN || '';
@@ -285,16 +340,25 @@ async function startServer() {
     }
     try {
       const ref = adminDb.collection('otpChallenges').doc(uid);
-      const previous = await ref.get();
-      const old = previous.data();
       const now = Date.now();
-      if (old && now - Number(old.lastSentAt || 0) < 30000) {
-        res.status(429).json({ error: 'Please wait 30 seconds before requesting another code.' }); return;
-      }
-      if (old && now - Number(old.lastSentAt || 0) < 600000 && Number(old.sentCount || 0) >= 5) {
-        res.status(429).json({ error: 'Too many OTP requests. Please wait 10 minutes.' }); return;
-      }
       const code = String(crypto.randomInt(100000, 1000000));
+      const codeHash = hashOtp(uid, mobile, code, process.env.OTP_HASH_SECRET || secret);
+      const phoneRef = adminDb.collection('otpPhoneLimits').doc(crypto.createHmac('sha256', process.env.OTP_HASH_SECRET || secret).update(mobile).digest('hex'));
+      const permitted = await adminDb.runTransaction(async (tx) => {
+        const old = (await tx.get(ref)).data();
+        const phone = (await tx.get(phoneRef)).data();
+        const recent = (record: FirebaseFirestore.DocumentData | undefined) => record && now - Number(record.windowStartedAt || 0) < 600000;
+        if ((old && now - Number(old.lastSentAt || 0) < 30000) ||
+            (phone && now - Number(phone.lastSentAt || 0) < 30000) ||
+            (recent(old) && Number(old?.sentCount || 0) >= 5) ||
+            (recent(phone) && Number(phone?.sentCount || 0) >= 5)) return false;
+        tx.set(ref, { mobileNumber: mobile, codeHash, expiresAt: now + 300000, attempts: 0, lastSentAt: now,
+          windowStartedAt: recent(old) ? old?.windowStartedAt : now, sentCount: recent(old) ? Number(old?.sentCount || 0) + 1 : 1 });
+        tx.set(phoneRef, { lastSentAt: now, windowStartedAt: recent(phone) ? phone?.windowStartedAt : now,
+          sentCount: recent(phone) ? Number(phone?.sentCount || 0) + 1 : 1, expiresAt: new Date(now + 600000) });
+        return true;
+      });
+      if (!permitted) { res.status(429).json({ error: 'Please wait before requesting another code.' }); return; }
       const form = new URLSearchParams({ To: mobile, From: from, Body: `Your Group Planner verification code is ${code}. It expires in 5 minutes. Do not share it.` });
       const sms = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`, {
         method: 'POST',
@@ -302,17 +366,9 @@ async function startServer() {
         body: form,
       });
       if (!sms.ok) {
-        console.error('Twilio OTP send failed:', (await sms.text()).slice(0, 400));
+        console.error('Twilio OTP send failed:', sms.status);
         res.status(502).json({ error: 'SMS provider could not send the code. Please try again.' }); return;
       }
-      await ref.set({
-        mobileNumber: mobile,
-        codeHash: hashOtp(uid, mobile, code, process.env.OTP_HASH_SECRET || secret),
-        expiresAt: now + 300000,
-        attempts: 0,
-        lastSentAt: now,
-        sentCount: old && now - Number(old.lastSentAt || 0) < 600000 ? Number(old.sentCount || 0) + 1 : 1,
-      });
       res.json({ ok: true, expiresInSeconds: 300, mobileNumber: mobile });
     } catch (error) {
       console.error('OTP send error:', error);
@@ -322,30 +378,41 @@ async function startServer() {
 
   app.post('/api/otp/verify', express.json({ limit: '16kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     const uid = req.authUid!;
-    const mobile = (typeof req.body?.mobileNumber === 'string' ? req.body.mobileNumber.trim() : '').replace(/[\s\-()]/g, '');
+    const mobile = (typeof req.body?.mobileNumber === 'string' ? req.body.mobileNumber.trim() : '').replace(/\s/g, '').replace(/[()]/g, '').replace(/-/g, '');
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
     if (!/^[0-9]{6}$/.test(code)) { res.status(400).json({ error: 'Enter the 6-digit OTP code.' }); return; }
     const otpPepper = process.env.OTP_HASH_SECRET || process.env.TWILIO_AUTH_TOKEN || '';
     if (!adminDb || !adminApp || !otpPepper) { res.status(503).json({ error: 'Phone verification service is unavailable.' }); return; }
     try {
       const ref = adminDb.collection('otpChallenges').doc(uid);
-      const snap = await ref.get();
-      if (!snap.exists) { res.status(400).json({ error: 'No active OTP found. Request a new code.' }); return; }
-      const record = snap.data()!;
-      if (Date.now() > Number(record.expiresAt || 0)) { await ref.delete(); res.status(400).json({ error: 'OTP expired. Request a new code.' }); return; }
-      if (record.mobileNumber !== mobile) { res.status(400).json({ error: 'Mobile number does not match the requested code.' }); return; }
-      const attempts = Number(record.attempts || 0);
-      if (attempts >= 5) { await ref.delete(); res.status(429).json({ error: 'Too many failed attempts. Request a new OTP.' }); return; }
-      const candidate = Buffer.from(hashOtp(uid, mobile, code, otpPepper), 'hex');
-      const expected = Buffer.from(String(record.codeHash || ''), 'hex');
-      if (candidate.length !== expected.length || !crypto.timingSafeEqual(candidate, expected)) {
-        await ref.update({ attempts: attempts + 1 });
-        res.status(400).json({ error: 'Incorrect OTP code. Please try again.' }); return;
+      const verification = await adminDb.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return { error: 'No active OTP found. Request a new code.', status: 400 };
+        const record = snap.data()!;
+        if (record.consumed === true || Date.now() > Number(record.expiresAt || 0)) {
+          return { error: 'OTP expired. Request a new code.', status: 400 };
+        }
+        if (record.mobileNumber !== mobile) return { error: 'Mobile number does not match the requested code.', status: 400 };
+        const attempts = Number(record.attempts || 0);
+        if (attempts >= 5) {
+          return { error: 'Too many failed attempts. Request a new OTP.', status: 429 };
+        }
+        const candidate = Buffer.from(hashOtp(uid, mobile, code, otpPepper), 'hex');
+        const expected = Buffer.from(String(record.codeHash || ''), 'hex');
+        if (candidate.length !== expected.length || !crypto.timingSafeEqual(candidate, expected)) {
+          tx.update(ref, { attempts: attempts + 1 });
+          return { error: 'Incorrect OTP code. Please try again.', status: 400 };
+        }
+        tx.update(ref, { consumed: true, codeHash: '' });
+        return { verified: true as const };
+      });
+      if (!('verified' in verification)) {
+        res.status(verification.status || 400).json({ error: verification.error || 'OTP verification failed.' });
+        return;
       }
       const auth = getAuth(adminApp);
       const user = await auth.getUser(uid);
-      await auth.setCustomUserClaims(uid, { ...(user.customClaims || {}), phone_verified: true });
-      await ref.delete();
+      await auth.setCustomUserClaims(uid, { ...(user.customClaims || {}), phone_verified: true, verified_mobile: mobile });
       res.json({ verified: true, verifiedAt: new Date().toISOString(), refreshToken: true });
     } catch (error) {
       console.error('OTP verify error:', error);
@@ -500,6 +567,288 @@ async function startServer() {
     fs.createReadStream(resolvedPath).pipe(res);
   });
 
+  // Account deletion requires a recent sign-in and removes owned/shared data before deleting Auth.
+  app.post('/api/account/delete', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    if (!adminDb || !adminApp) { res.status(503).json({ error: 'Account deletion service is unavailable.' }); return; }
+    if (!req.authTime || Date.now() / 1000 - req.authTime > 300) {
+      res.status(401).json({ error: 'For security, sign out and sign in again before deleting your account.' }); return;
+    }
+    const uid = req.authUid!;
+    try {
+      const ownedEvents = await adminDb.collection('events').where('ownerId', '==', uid).get();
+      for (const eventDoc of ownedEvents.docs) {
+        const media = await eventDoc.ref.collection('media').get();
+        for (const item of media.docs) {
+          const filename = String(item.data().url || '').split('/').pop() || '';
+          if (/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(filename)) {
+            const filePath = path.resolve(UPLOAD_DIR, filename);
+            if (filePath.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+          }
+        }
+        const invites = await adminDb.collection('invites').where('eventId', '==', eventDoc.id).get();
+        await Promise.all(invites.docs.map((item) => item.ref.delete()));
+        await adminDb.recursiveDelete(eventDoc.ref);
+      }
+
+      const joinedEvents = await adminDb.collection('events').where('participantIds', 'array-contains', uid).get();
+      for (const eventDoc of joinedEvents.docs) {
+        const event = eventDoc.data();
+        if (event.ownerId === uid) continue;
+        const members = Array.isArray(event.participantIds) ? event.participantIds.filter((member: string) => member !== uid) : [];
+        await eventDoc.ref.update({ participantIds: members, updatedAt: new Date() });
+        await eventDoc.ref.collection('participants').doc(uid).delete();
+        const tasks = await eventDoc.ref.collection('tasks').where('assigneeUid', '==', uid).get();
+        await Promise.all(tasks.docs.map((task) => task.ref.update({
+          assigneeUid: String(event.ownerId || ''),
+          assigneeName: String(event.ownerName || 'Organizer'),
+          updatedAt: new Date(),
+        })));
+        const expenses = await eventDoc.ref.collection('expenses').get();
+        await Promise.all(expenses.docs.map((expense) => {
+          const data = expense.data();
+          const split = Array.isArray(data.splitAmongUids) ? data.splitAmongUids.filter((member: string) => member !== uid) : [];
+          const settled = Array.isArray(data.settledUids) ? data.settledUids.filter((member: string) => member !== uid) : [];
+          return expense.ref.update({ splitAmongUids: split.length ? split : [String(event.ownerId || '')], settledUids: settled, updatedAt: new Date() });
+        }));
+      }
+
+      const uploadedMedia = await adminDb.collectionGroup('media').where('uploadedByUid', '==', uid).get();
+      for (const item of uploadedMedia.docs) {
+        const filename = String(item.data().url || '').split('/').pop() || '';
+        if (/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(filename)) {
+          const filePath = path.resolve(UPLOAD_DIR, filename);
+          if (filePath.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        }
+        await item.ref.delete();
+      }
+
+      const invites = await adminDb.collection('invites').where('inviterId', '==', uid).get();
+      await Promise.all(invites.docs.map((item) => item.ref.delete()));
+      const acceptedInvites = await adminDb.collection('invites').where('acceptedByUid', '==', uid).get();
+      await Promise.all(acceptedInvites.docs.map((item) => item.ref.delete()));
+      const sentNotifications = await adminDb.collectionGroup('notifications').where('senderUid', '==', uid).get();
+      await Promise.all(sentNotifications.docs.map((item) => item.ref.delete()));
+
+      await adminDb.recursiveDelete(adminDb.collection('users').doc(uid));
+      await adminDb.collection('userPublic').doc(uid).delete().catch(() => undefined);
+      await getAuth(adminApp).deleteUser(uid);
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Account deletion failed:', error);
+      res.status(503).json({ error: 'Account data could not be fully deleted. Please contact support before retrying.' });
+    }
+  });
+
+  // Keep event membership and participant records in sync when a member leaves.
+  app.post('/api/events/:eventId/leave', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const eventId = String(req.params.eventId || '');
+    if (!adminDb || !/^[a-zA-Z0-9_-]{1,128}$/.test(eventId)) { res.status(400).json({ error: 'Invalid event ID.' }); return; }
+    try {
+      const eventRef = adminDb.collection('events').doc(eventId);
+      const result = await adminDb.runTransaction(async (tx) => {
+        const eventSnap = await tx.get(eventRef);
+        if (!eventSnap.exists) return 'missing';
+        const event = eventSnap.data()!;
+        if (event.ownerId === req.authUid) return 'owner';
+        const members: string[] = Array.isArray(event.participantIds) ? event.participantIds : [];
+        if (!members.includes(req.authUid!)) return 'not-member';
+        tx.update(eventRef, { participantIds: members.filter((uid) => uid !== req.authUid), updatedAt: new Date() });
+        tx.delete(eventRef.collection('participants').doc(req.authUid!));
+        return 'left';
+      });
+      if (result === 'missing') { res.status(404).json({ error: 'Event not found.' }); return; }
+      if (result === 'owner') { res.status(400).json({ error: 'The organizer cannot leave their own event. Delete the event or transfer ownership first.' }); return; }
+      if (result === 'not-member') { res.status(403).json({ error: 'You are not a member of this event.' }); return; }
+
+      const taskSnap = await eventRef.collection('tasks').where('assigneeUid', '==', req.authUid).get();
+      const eventData = (await eventRef.get()).data();
+      await Promise.all(taskSnap.docs.map((task) => task.ref.update({
+        assigneeUid: String(eventData?.ownerId || ''),
+        assigneeName: String(eventData?.ownerName || 'Organizer'),
+        updatedAt: new Date(),
+      })));
+      const expenseSnap = await eventRef.collection('expenses').get();
+      await Promise.all(expenseSnap.docs.map((expenseDoc) => {
+        const expense = expenseDoc.data();
+        const split = Array.isArray(expense.splitAmongUids) ? expense.splitAmongUids.filter((uid: string) => uid !== req.authUid) : [];
+        const settled = Array.isArray(expense.settledUids) ? expense.settledUids.filter((uid: string) => uid !== req.authUid) : [];
+        return expenseDoc.ref.update({
+          splitAmongUids: split.length ? split : [String(eventData?.ownerId || '')],
+          settledUids: settled,
+          updatedAt: new Date(),
+        });
+      }));
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Leave event failed:', error);
+      res.status(503).json({ error: 'Could not leave this event right now.' });
+    }
+  });
+
+  // Recursively remove an event and its subcollections; deleting a parent alone leaves orphaned data.
+  app.post('/api/events/:eventId/delete', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const eventId = String(req.params.eventId || '');
+    if (!adminDb || !/^[a-zA-Z0-9_-]{1,128}$/.test(eventId)) { res.status(400).json({ error: 'Invalid event ID.' }); return; }
+    try {
+      const eventRef = adminDb.collection('events').doc(eventId);
+      const eventSnap = await eventRef.get();
+      if (!eventSnap.exists) { res.status(404).json({ error: 'Event not found.' }); return; }
+      if (eventSnap.data()?.ownerId !== req.authUid) { res.status(403).json({ error: 'Only the organizer can delete this event.' }); return; }
+      const mediaSnap = await eventRef.collection('media').get();
+      for (const media of mediaSnap.docs) {
+        const url = String(media.data().url || '');
+        const filename = url.split('/').pop() || '';
+        if (/^[a-zA-Z0-9_-]+[.][a-zA-Z0-9]+$/.test(filename)) {
+          const filePath = path.resolve(UPLOAD_DIR, filename);
+          if (filePath.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        }
+      }
+      const inviteSnap = await adminDb.collection('invites').where('eventId', '==', eventId).get();
+      await Promise.all(inviteSnap.docs.map((invite) => invite.ref.delete()));
+      const dispatchSnap = await adminDb.collection('notificationDispatches').where('eventId', '==', eventId).get();
+      await Promise.all(dispatchSnap.docs.map((dispatch) => dispatch.ref.delete()));
+      await adminDb.recursiveDelete(eventRef);
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Event recursive deletion failed:', error);
+      res.status(503).json({ error: 'Could not completely delete this event. Please try again.' });
+    }
+  });
+
+  // Register and revoke browser push tokens. Tokens are stored server-side only.
+  app.post('/api/push/register', express.json({ limit: '8kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (!adminDb || token.length < 30 || token.length > 4096) {
+      res.status(400).json({ error: 'Invalid push token.' }); return;
+    }
+    try {
+      const tokenId = crypto.createHash('sha256').update(token).digest('hex');
+      const tokenCollection = adminDb.collection('users').doc(req.authUid!).collection('pushTokens');
+      const tokenRef = tokenCollection.doc(tokenId);
+      const ownerRef = adminDb.collection('pushTokenOwners').doc(tokenId);
+      const registered = await adminDb.runTransaction(async (tx) => {
+        const ownerSnap = await tx.get(ownerRef);
+        const existingToken = await tx.get(tokenRef);
+        const registeredTokens = await tx.get(tokenCollection.limit(10));
+        if (!existingToken.exists && registeredTokens.size >= 10) return false;
+        const previousUid = ownerSnap.data()?.uid;
+        if (typeof previousUid === 'string' && previousUid !== req.authUid) {
+          tx.delete(adminDb!.collection('users').doc(previousUid).collection('pushTokens').doc(tokenId));
+        }
+        tx.set(ownerRef, { uid: req.authUid, updatedAt: new Date() });
+        tx.set(tokenRef, { token, updatedAt: Date.now(), userAgent: String(req.headers['user-agent'] || '').slice(0, 300) });
+        return true;
+      });
+      if (!registered) { res.status(429).json({ error: 'Maximum registered devices reached.' }); return; }
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Push token registration failed:', error);
+      res.status(503).json({ error: 'Could not enable push notifications.' });
+    }
+  });
+
+  app.post('/api/push/unregister', express.json({ limit: '8kb' }), requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (!adminDb || token.length < 30 || token.length > 4096) {
+      res.status(400).json({ error: 'Invalid push token.' }); return;
+    }
+    try {
+      const tokenId = crypto.createHash('sha256').update(token).digest('hex');
+      const ownerRef = adminDb.collection('pushTokenOwners').doc(tokenId);
+      await adminDb.runTransaction(async tx => {
+        const owner = await tx.get(ownerRef);
+        if (owner.data()?.uid === req.authUid) tx.delete(ownerRef);
+        tx.delete(adminDb!.collection('users').doc(req.authUid!).collection('pushTokens').doc(tokenId));
+      });
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Push token removal failed:', error);
+      res.status(503).json({ error: 'Could not update push notification settings.' });
+    }
+  });
+
+  // Cloud Scheduler should call this endpoint once per minute using REMINDER_CRON_SECRET.
+  app.post('/api/internal/dispatch-reminders', express.json({ limit: '4kb' }), async (req, res) => {
+    const expected = process.env.REMINDER_CRON_SECRET || '';
+    const supplied = String(req.headers.authorization || '').replace(/^Bearer /i, '');
+    if (!expected || supplied.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(expected))) {
+      res.status(401).json({ error: 'Unauthorized scheduler request.' }); return;
+    }
+    if (!adminDb || !adminApp) { res.status(503).json({ error: 'Reminder scheduler is not configured.' }); return; }
+    const now = new Date();
+    let scannedEvents = 0;
+    let dispatches = 0;
+    let delivered = 0;
+    try {
+      const eventSnap = await adminDb.collection('events').where('status', '==', 'active').limit(500).get();
+      for (const eventDoc of eventSnap.docs) {
+        scannedEvents += 1;
+        const event = eventDoc.data();
+        const eventId = eventDoc.id;
+        const members: string[] = Array.isArray(event.participantIds)
+          ? event.participantIds.filter((uid: unknown): uid is string => typeof uid === 'string')
+          : [];
+        if (members.length === 0) continue;
+
+        const snoozeAt = typeof event.snoozedUntil === 'string' ? Date.parse(event.snoozedUntil) : NaN;
+        const snoozePending = Number.isFinite(snoozeAt) && snoozeAt > now.getTime();
+        const snoozedDue = Number.isFinite(snoozeAt) && snoozeAt <= now.getTime() && snoozeAt > now.getTime() - 5 * 60 * 1000;
+        const occurrence = snoozedDue
+          ? `snooze-${event.snoozedUntil}`
+          : snoozePending
+            ? null
+            : getDueEventOccurrence(event as Parameters<typeof getDueEventOccurrence>[0], now);
+        if (occurrence) {
+          const dispatchId = crypto.createHash('sha256').update(`event:${eventId}:${occurrence}`).digest('hex').slice(0, 40);
+          if (await claimDispatch(dispatchId, { eventId, kind: 'event', occurrence })) {
+            try {
+              const count = await sendPushToUsers(
+                members,
+                event.title || 'Group Planner reminder',
+                `Scheduled for ${String(event.reminderTime || '')}.`,
+                eventId,
+                dispatchId
+              );
+              delivered += count;
+              dispatches += 1;
+              await adminDb.collection('notificationDispatches').doc(dispatchId).update({ status: 'sent', delivered: count, sentAt: Date.now() });
+            } catch (error) {
+              await adminDb.collection('notificationDispatches').doc(dispatchId).delete();
+              throw error;
+            }
+          }
+        }
+
+        const taskSnap = await eventDoc.ref.collection('tasks').limit(200).get();
+        for (const taskDoc of taskSnap.docs) {
+          const task = taskDoc.data();
+          if (!isTaskDueInWindow(task as Parameters<typeof isTaskDueInWindow>[0], now) || typeof task.assigneeUid !== 'string' || !members.includes(task.assigneeUid)) continue;
+          const dispatchId = crypto.createHash('sha256').update(`task:${eventId}:${taskDoc.id}:${task.dueTime}`).digest('hex').slice(0, 40);
+          if (!(await claimDispatch(dispatchId, { eventId, taskId: taskDoc.id, kind: 'task', dueTime: task.dueTime }))) continue;
+          try {
+            const count = await sendPushToUsers(
+              [task.assigneeUid],
+              `Task due: ${task.title || 'Your task'}`,
+              `This task is due in ${event.title || 'your group'}.`,
+              eventId,
+              dispatchId
+            );
+            delivered += count;
+            dispatches += 1;
+            await adminDb.collection('notificationDispatches').doc(dispatchId).update({ status: 'sent', delivered: count, sentAt: Date.now() });
+          } catch (error) {
+            await adminDb.collection('notificationDispatches').doc(dispatchId).delete();
+            throw error;
+          }
+        }
+      }
+      res.json({ ok: true, scannedEvents, dispatches, delivered });
+    } catch (error) {
+      console.error('Reminder dispatch failed:', error);
+      res.status(503).json({ error: 'Reminder dispatch failed. Check server logs.' });
+    }
+  });
+
   // ============================================================================
   // Gemini AI Endpoints (Authenticated Server-Side Only)
   // ============================================================================
@@ -526,7 +875,7 @@ async function startServer() {
         contents: `Today's date is ${todayDate}. Parse this user request (which may be in English, Hindi, or Hinglish) into a structured reminder for Group Planner:\n"${promptText}"`,
         config: {
           systemInstruction:
-            'Extract reminder fields cleanly. Choose the closest category from: family, office, trip, medicine, insurance, school, daily, bills, errands. Use 24-hour HH:mm for reminderTime (default "09:00" if unspecified) and YYYY-MM-DD for startDate (resolve "today", "tomorrow", "kal", weekday names relative to todayDate). Include 2-5 concise actionable suggestedTasks when appropriate. Leave medicineDosage, policyNumber, premiumAmount empty strings unless relevant.',
+            'Extract reminder fields cleanly. Choose the closest category from: family, office, trip, medicine, insurance, school, daily, bills, errands, shopping, birthday. Use 24-hour HH:mm for reminderTime (default "09:00" if unspecified) and YYYY-MM-DD for startDate (resolve "today", "tomorrow", "kal", weekday names relative to todayDate). For birthdays and anniversaries use scheduleType "yearly". Include 2-5 concise actionable suggestedTasks when appropriate. Leave medicineDosage, policyNumber, premiumAmount empty strings unless relevant.',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,

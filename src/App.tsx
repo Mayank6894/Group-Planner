@@ -57,6 +57,7 @@ import type { ParsedAiReminder } from './services/aiTools';
 import { CATEGORY_ACCENTS, CATEGORY_LABELS } from './types';
 import type { CreatedInviteLink, EventCategory, GroupEvent, ThemeMode, UserNotification, UserProfile } from './types';
 import { buildSmsShareUrl, buildWhatsAppShareUrl } from './utils/exports';
+import { listenForForegroundPush, registerPushNotifications, unregisterPushNotifications } from './services/pushNotifications';
 import {
   formatTime12h,
   getNextTriggerTime,
@@ -80,8 +81,11 @@ export default function App() {
 
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [phoneClaimNumber, setPhoneClaimNumber] = useState<string | null>(null);
+  const authUidRef = useRef<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profileLoading, setProfileLoading] = useState(true);
+  const phoneClaimVerified = Boolean(profile?.otpVerified && profile.mobileNumber && phoneClaimNumber === profile.mobileNumber);
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem('gp_theme');
@@ -149,13 +153,29 @@ export default function App() {
   // Auth listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-      if (!user) {
+      const nextUid = user?.uid || null;
+      if (authUidRef.current !== nextUid) {
+        authUidRef.current = nextUid;
         setProfile(null);
-        setProfileLoading(false);
+        setProfileLoading(Boolean(user));
+        setPhoneClaimNumber(null);
         setEvents([]);
         setNotifications([]);
+        setSelectedEventId(null);
+        setEditingEvent(null);
+        setActiveAlertEvent(null);
+        setShowEventModal(false);
+      }
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (user) {
+        void user.getIdTokenResult().then((tokenResult) => {
+          if (auth.currentUser?.uid === user.uid) {
+            setPhoneClaimNumber(typeof tokenResult.claims.verified_mobile === 'string' ? tokenResult.claims.verified_mobile : null);
+          }
+        }).catch(() => setPhoneClaimNumber(null));
+      } else {
+        setProfileLoading(false);
       }
     });
     return unsub;
@@ -190,7 +210,7 @@ export default function App() {
 
   // Synced Events listener
   useEffect(() => {
-    if (!authReady || !firebaseUser || !profile?.otpVerified) {
+    if (!authReady || !firebaseUser || !profile?.otpVerified || !phoneClaimVerified) {
       setEventsLoading(false);
       return;
     }
@@ -215,11 +235,11 @@ export default function App() {
       }
     );
     return unsub;
-  }, [authReady, firebaseUser, profile?.otpVerified]);
+  }, [authReady, firebaseUser, profile?.otpVerified, phoneClaimVerified]);
 
   // User Notifications listener
   useEffect(() => {
-    if (!authReady || !firebaseUser || !profile?.otpVerified) return;
+    if (!authReady || !firebaseUser || !profile?.otpVerified || !phoneClaimVerified) return;
     const nQuery = query(
       collection(db, 'users', firebaseUser.uid, 'notifications'),
       orderBy('createdAt', 'desc'),
@@ -233,11 +253,11 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, `users/${firebaseUser.uid}/notifications`)
     );
     return unsub;
-  }, [authReady, firebaseUser, profile?.otpVerified]);
+  }, [authReady, firebaseUser, profile?.otpVerified, phoneClaimVerified]);
 
   // WebSocket live push connection
   useEffect(() => {
-    if (!authReady || !firebaseUser || !profile?.otpVerified) return;
+    if (!authReady || !firebaseUser || !profile?.otpVerified || !phoneClaimVerified) return;
     let ws: WebSocket | null = null;
     let closed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -280,11 +300,35 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws) ws.close();
     };
-  }, [authReady, firebaseUser, profile?.otpVerified]);
+  }, [authReady, firebaseUser, profile?.otpVerified, phoneClaimVerified]);
+
+  // Register FCM push delivery when the user has opted in and browser permission is granted.
+  useEffect(() => {
+    if (!firebaseUser || !profile?.otpVerified || !phoneClaimVerified) return;
+    let active = true;
+    let stopForegroundListener: () => void = () => {};
+    if (profile.notificationsEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      void registerPushNotifications().catch((error) => {
+        console.warn('Push notification registration unavailable:', error);
+      });
+      void listenForForegroundPush((title, body) => {
+        void showSystemNotification(title, body, `foreground-${Date.now()}`);
+      }).then((stop) => {
+        if (active) stopForegroundListener = stop;
+        else stop();
+      }).catch(() => undefined);
+    } else if (!profile.notificationsEnabled) {
+      void unregisterPushNotifications().catch(() => undefined);
+    }
+    return () => {
+      active = false;
+      stopForegroundListener();
+    };
+  }, [firebaseUser, profile?.otpVerified, profile?.notificationsEnabled, phoneClaimVerified]);
 
   // Time-based reminder scheduler
   useEffect(() => {
-    if (!profile?.otpVerified || events.length === 0) return;
+    if (!profile?.otpVerified || !phoneClaimVerified || !profile.notificationsEnabled || events.length === 0) return;
 
     const checkDueReminders = () => {
       const now = new Date();
@@ -313,7 +357,7 @@ export default function App() {
     checkDueReminders();
     const interval = setInterval(checkDueReminders, 15000);
     return () => clearInterval(interval);
-  }, [events, profile?.otpVerified]);
+  }, [events, profile?.otpVerified, profile?.notificationsEnabled, phoneClaimVerified]);
 
   const filteredEvents = useMemo(() => {
     return events.filter((evt) => {
@@ -390,6 +434,43 @@ export default function App() {
       last7,
     };
   }, [events]);
+
+  const handleDeleteAccount = async () => {
+    if (!window.confirm('Permanently delete your Group Planner account, your owned events and attachments, and remove you from shared groups? This cannot be undone.')) return;
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error('Please sign in again.');
+      const response = await fetch('/api/account/delete', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || 'Account deletion failed.');
+      await signOutWorkspace();
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Account deletion failed.');
+    }
+  };
+
+  const handleTogglePushNotifications = async () => {
+    if (!profile) return;
+    const nextEnabled = !profile.notificationsEnabled;
+    if (nextEnabled) {
+      const granted = await ensureNotificationPermission(
+        'Enable push alerts for scheduled reminders, task due times and group updates.'
+      );
+      if (!granted) return;
+      setNotifPerm('granted');
+    }
+    try {
+      await updateDoc(doc(db, 'users', profile.uid), {
+        notificationsEnabled: nextEnabled,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Could not update notification preferences.');
+    }
+  };
 
   const handleChangeTheme = async (nextTheme: ThemeMode) => {
     setTheme(nextTheme);
@@ -489,12 +570,16 @@ export default function App() {
     );
   }
 
-  if (!firebaseUser || !profile || !profile.otpVerified) {
+  if (!firebaseUser || !profile || !profile.otpVerified || !phoneClaimVerified) {
     return (
       <OnboardingFlow
         firebaseUser={firebaseUser}
+        existingProfile={profile}
         pendingInviteCode={pendingInviteCode}
-        onCompleted={() => {}}
+        onCompleted={async () => {
+          const refreshed = await firebaseUser?.getIdTokenResult(true);
+          setPhoneClaimNumber(typeof refreshed?.claims.verified_mobile === 'string' ? refreshed.claims.verified_mobile : null);
+        }}
       />
     );
   }
@@ -660,22 +745,17 @@ export default function App() {
                       <span>Join with Invite Code</span>
                     </button>
 
-                    {notifPerm !== 'granted' && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          setShowAccountMenu(false);
-                          const granted = await ensureNotificationPermission(
-                            'Enable push alerts so you never miss scheduled reminders, daily medicine timings, or group nudges.'
-                          );
-                          if (granted) setNotifPerm('granted');
-                        }}
-                        className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer"
-                      >
-                        <Bell className="w-3.5 h-3.5 text-[#D98A3C]" />
-                        <span>Enable Push Alerts</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAccountMenu(false);
+                        void handleTogglePushNotifications();
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-medium text-[#1A2421] hover:bg-[#EFF4F0] flex items-center gap-2 cursor-pointer"
+                    >
+                      <BellRing className="w-3.5 h-3.5 text-[#D98A3C]" />
+                      <span>{profile.notificationsEnabled ? 'Pause Push Alerts' : 'Enable Push Alerts'}</span>
+                    </button>
 
                     <button
                       type="button"
@@ -698,6 +778,14 @@ export default function App() {
                     >
                       <LogOut className="w-3.5 h-3.5" />
                       <span>Sign out</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteAccount()}
+                      className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-medium text-[#9C2F2A] hover:bg-[#FDF2F2] flex items-center gap-2 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Delete account and data</span>
                     </button>
                   </div>
                 </div>

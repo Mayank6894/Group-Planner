@@ -46,19 +46,26 @@ googleProvider.setCustomParameters({ prompt: 'consent' });
 
 // In-memory only Google Workspace access token cache (never stored in localStorage/sessionStorage)
 let cachedWorkspaceToken: string | null = null;
+let cachedWorkspaceUid: string | null = null;
 
 onAuthStateChanged(auth, (user) => {
-  if (!user) {
+  if (!user || (cachedWorkspaceUid && cachedWorkspaceUid !== user.uid)) {
     cachedWorkspaceToken = null;
+    cachedWorkspaceUid = null;
   }
 });
 
 export function getWorkspaceAccessToken(): string | null {
+  if (!auth.currentUser || auth.currentUser.uid !== cachedWorkspaceUid) {
+    clearWorkspaceAccessToken();
+    return null;
+  }
   return cachedWorkspaceToken;
 }
 
 export function clearWorkspaceAccessToken(): void {
   cachedWorkspaceToken = null;
+  cachedWorkspaceUid = null;
 }
 
 export async function signInWithGoogle() {
@@ -72,12 +79,20 @@ export async function connectGoogleWorkspace(): Promise<string> {
     throw new Error('Could not obtain Google Workspace access permission. Please try again.');
   }
   cachedWorkspaceToken = credential.accessToken;
+  cachedWorkspaceUid = result.user.uid;
   return credential.accessToken;
 }
 
 export async function signOutWorkspace(): Promise<void> {
-  cachedWorkspaceToken = null;
-  await firebaseSignOut(auth);
+  clearWorkspaceAccessToken();
+  try {
+    const { unregisterPushNotifications } = await import('./services/pushNotifications');
+    await unregisterPushNotifications();
+  } catch (error) {
+    console.warn('Push logout cleanup failed; local sign-out will proceed.');
+  } finally {
+    await firebaseSignOut(auth);
+  }
 }
 
 export enum OperationType {
@@ -111,25 +126,9 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
-    operationType,
-    path,
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  const message = error instanceof Error ? error.message : 'Database operation failed.';
+  console.error('Firestore operation failed', { operationType, message });
+  throw new Error(message);
 }
 
 async function testConnection() {

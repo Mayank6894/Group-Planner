@@ -72,8 +72,7 @@ interface EventModalProps {
 }
 
 function makeId(prefix: string): string {
-  const rand = Math.random().toString(36).slice(2, 10);
-  return `${prefix}_${Date.now().toString(36)}_${rand}`;
+  return `${prefix}_${crypto.randomUUID().replaceAll('-', '')}`;
 }
 
 export function maskPhone(phone: string): string {
@@ -211,7 +210,7 @@ export const EventModal: React.FC<EventModalProps> = ({
     if (parsed.reminderTime && VALIDATION_LIMITS.TIME_PATTERN.test(parsed.reminderTime)) {
       setReminderTime(parsed.reminderTime);
     }
-    if (parsed.scheduleType === 'once' || parsed.scheduleType === 'daily' || parsed.scheduleType === 'weekly') {
+    if (parsed.scheduleType === 'once' || parsed.scheduleType === 'daily' || parsed.scheduleType === 'weekly' || parsed.scheduleType === 'yearly') {
       setScheduleType(parsed.scheduleType);
     }
     if (Array.isArray(parsed.repeatDays)) {
@@ -425,6 +424,7 @@ export const EventModal: React.FC<EventModalProps> = ({
         headers: {
           Authorization: `Bearer ${token}`,
           'x-mime-type': item.mimeType,
+          'x-event-id': eventId,
           'Content-Type': item.mimeType,
         },
         body: item.file,
@@ -498,6 +498,7 @@ export const EventModal: React.FC<EventModalProps> = ({
           reminderTime,
           scheduleType,
           repeatDays: scheduleType === 'weekly' ? repeatDays : [],
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
           notifyBeforeMinutes,
           snoozeDefaultMinutes,
           soundEnabled,
@@ -525,6 +526,7 @@ export const EventModal: React.FC<EventModalProps> = ({
         reminderTime,
         scheduleType,
         repeatDays: scheduleType === 'weekly' ? repeatDays : [],
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
         notifyBeforeMinutes,
         snoozeDefaultMinutes,
         soundEnabled,
@@ -733,7 +735,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                   <button
                     key={cat}
                     type="button"
-                    onClick={() => setCategory(cat)}
+                    onClick={() => { setCategory(cat); if (cat === 'birthday') setScheduleType('yearly'); }}
                     style={
                       active
                         ? { backgroundColor: accent.dot, color: '#FFFFFF', borderColor: accent.dot }
@@ -943,6 +945,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                   <option value="once">One-time reminder</option>
                   <option value="daily">Daily at this time</option>
                   <option value="weekly">Weekly on selected days</option>
+                  <option value="yearly">Every year (birthdays & anniversaries)</option>
                 </select>
               </div>
             </div>

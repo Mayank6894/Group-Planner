@@ -1,0 +1,51 @@
+import { before, after, beforeEach, test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { initializeTestEnvironment, assertFails, assertSucceeds, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
+import { doc, getDoc, setDoc, updateDoc, writeBatch, serverTimestamp, arrayUnion } from 'firebase/firestore';
+let env: RulesTestEnvironment;
+before(async () => {
+  env = await initializeTestEnvironment({projectId:'demo-group-planner', firestore:{rules:readFileSync('firestore.rules','utf8')}});
+});
+beforeEach(async () => { await env.clearFirestore(); });
+after(async () => { await env?.cleanup(); });
+const db = (uid: string) => env.authenticatedContext(uid, {email_verified:true,phone_verified:true,verified_mobile:'+919000000000'}).firestore();
+const event = {title:'Test',description:'',category:'family',ownerId:'owner',ownerName:'Owner',participantIds:['owner'],startDate:'2026-12-21',reminderTime:'10:00',scheduleType:'once',repeatDays:[],notifyBeforeMinutes:0,snoozeDefaultMinutes:10,soundEnabled:true,status:'active',snoozedUntil:'',lastCompletedDate:'',createdAt:serverTimestamp(),updatedAt:serverTimestamp()};
+const participant = (uid:string, role:string, code='') => ({uid,displayName:uid,role,inviteCode:code,canEditEvent:role==='organizer',canAssignTasks:role==='organizer',canSplitExpenses:role==='organizer',canUploadMedia:role==='organizer',joinedAt:serverTimestamp(),updatedAt:serverTimestamp()});
+const invitation = {eventId:'event',eventTitle:'Test',inviterId:'owner',inviterName:'Owner',inviteeName:'Friend',inviteePhoneMasked:'***0000',assignedRole:'participant',canEditEvent:false,canAssignTasks:false,canSplitExpenses:false,canUploadMedia:false,status:'pending',acceptedByUid:'',createdAt:serverTimestamp(),updatedAt:serverTimestamp()};
+async function createEvent(invite=false) {
+  const owner=db('owner'); const batch=writeBatch(owner);
+  batch.set(doc(owner,'events','event'),event);
+  batch.set(doc(owner,'events','event','participants','owner'),participant('owner','organizer'));
+  if(invite) batch.set(doc(owner,'invites','inv_test'),invitation);
+  await assertSucceeds(batch.commit());
+}
+test('create event and invite atomically, join with a valid invite and notification', async () => {
+  await createEvent(true);
+  const guest=db('guest'); const batch=writeBatch(guest);
+  batch.update(doc(guest,'invites','inv_test'),{status:'accepted',acceptedByUid:'guest',updatedAt:serverTimestamp()});
+  batch.set(doc(guest,'events','event','participants','guest'),participant('guest','participant','inv_test'));
+  batch.update(doc(guest,'events','event'),{participantIds:arrayUnion('guest'),updatedAt:serverTimestamp()});
+  batch.set(doc(guest,'users','owner','notifications','join_guest'),{id:'join_guest',eventId:'event',senderUid:'guest',senderName:'Guest',title:'Joined',message:'Guest joined',kind:'invite',read:false,createdAt:serverTimestamp()});
+  await assertSucceeds(batch.commit());
+  await assertSucceeds(getDoc(doc(guest,'events','event')));
+  await assertFails(updateDoc(doc(guest,'events','event','participants','guest'),{role:'organizer',updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(guest,'events','event'),{ownerId:'guest',updatedAt:serverTimestamp()}));
+});
+test('strangers and unauthenticated users cannot read events', async () => {
+  await createEvent();
+  await assertFails(getDoc(doc(db('stranger'),'events','event')));
+  await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(),'events','event')));
+});
+test('owner cannot inject unsupported schedules, corrupt types or alter ownership', async () => {
+  await createEvent();const owner=db('owner');
+  await assertSucceeds(updateDoc(doc(owner,'events','event'),{title:'Updated',updatedAt:serverTimestamp()}));
+  for(const changes of [{scheduleType:'invalid'}, {title:123}, {title:'x'.repeat(121)}, {ownerId:'other'}, {createdAt:serverTimestamp()}, {extra:true}]) {
+    await assertFails(updateDoc(doc(owner,'events','event'),{...changes,updatedAt:serverTimestamp()}));
+  }
+});
+test('users cannot read another private profile or write server-only collections', async () => {
+  await env.withSecurityRulesDisabled(async context => {await setDoc(doc(context.firestore(),'users','owner'),{email:'private@example.test'});});
+  await assertFails(getDoc(doc(db('guest'),'users','owner')));
+  await assertFails(setDoc(doc(db('guest'),'otpChallenges','guest'),{codeHash:'bogus'}));
+  await assertFails(setDoc(doc(db('guest'),'pushTokenOwners','fake'),{uid:'guest'}));
+});
