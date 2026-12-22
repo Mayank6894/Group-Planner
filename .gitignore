@@ -17,3 +17,6 @@ android/local.properties
 
 # Vite PWA development assets
 dev-dist/
+
+# Generated production server bundle
+/server.js

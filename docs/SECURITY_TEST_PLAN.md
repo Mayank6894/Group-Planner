@@ -56,3 +56,11 @@ Run these checks against a Firebase Emulator Suite project before production dep
 
 ## Automated regression suite
 Run `bun run lint:rules` and `bun run test:rules` (Java 21). The suite currently covers atomic create/join, forbidden role and owner changes, invalid schedules, oversized data, private profiles and server-only collections. This is a prototype rules review, not a production security certification. Deploy to the configured **named** database only after staging verification.
+
+## Release QA update (22 Dec 2026)
+- Test owner/guest expense creation and settlement against real emulator rules.
+- Reject foreign payer/split IDs, profile email spoofing and media metadata mismatches.
+- WebSocket ID tokens travel in an authentication frame, not a logged query string; unauthenticated connections time out and sessions expire.
+- Group removal uses bounded transactions and is regression-tested above the former 150-event limit. Open tasks are reassigned; historical completed work and expense obligations are not silently recalculated.
+- Production container build includes a bundled Node server; the smoke test checks public routes and fail-closed privacy, signing and API behavior.
+- Production collection-group indexes/TTL and private storage migration still require deployment and live verification.

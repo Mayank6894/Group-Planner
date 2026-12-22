@@ -1,0 +1,14 @@
+.git
+.github
+node_modules
+dist
+dev-dist
+android
+uploads
+.env
+.env.*
+*.log
+*.jks
+*.keystore
+server.js
+tests

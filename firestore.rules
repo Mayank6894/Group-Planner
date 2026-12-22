@@ -94,6 +94,7 @@ service cloud.firestore {
       && data.uid == request.auth.uid
       && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80
       && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+      && data.email == request.auth.token.email
       && data.mobileNumber is string && data.mobileNumber.size() >= 6 && data.mobileNumber.size() <= 24
       && data.gender in ['female', 'male', 'non-binary', 'prefer-not-to-say']
       && data.otpVerified == true
@@ -382,7 +383,10 @@ service cloud.firestore {
 
     // Invites Collection
     match /invites/{inviteCode} {
-      allow get: if isValidId(inviteCode) && isSignedIn();
+      allow get: if isValidId(inviteCode) && isVerifiedUser() && (
+        existing().inviterId == request.auth.uid || existing().acceptedByUid == request.auth.uid ||
+        (existing().status == 'pending' && request.time < existing().createdAt + duration.value(7, 'd'))
+      );
       allow list: if isSignedIn() && (
         existing().inviterId == request.auth.uid ||
         existing().acceptedByUid == request.auth.uid
@@ -655,7 +659,7 @@ service cloud.firestore {
           && canSplitExpenses(eventId)
           && incoming().paidByUid in eventDoc(eventId).participantIds
           && eventDoc(eventId).participantIds.hasAll(incoming().splitAmongUids)
-          && incoming().settledUids.size() == 0
+          && (incoming().settledUids.size() == 0 || incoming().settledUids == [incoming().paidByUid])
           && incoming().createdByUid == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -667,6 +671,8 @@ service cloud.firestore {
           && (
             (
               canSplitExpenses(eventId)
+              && incoming().paidByUid in eventDoc(eventId).participantIds
+              && eventDoc(eventId).participantIds.hasAll(incoming().splitAmongUids)
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'title', 'amount', 'currency', 'paidByUid', 'paidByName', 'payeeUpiId', 'splitAmongUids', 'updatedAt'
               ])
@@ -682,7 +688,7 @@ service cloud.firestore {
             )
           );
         allow delete: if isValidId(eventId) && isValidId(expenseId) && (
-          isEventOrganizer(eventId) || existing().createdByUid == request.auth.uid
+          isEventOrganizer(eventId) || (isNonViewerMember(eventId) && existing().createdByUid == request.auth.uid)
         );
       }
 
@@ -693,8 +699,12 @@ service cloud.firestore {
         allow create: if isValidId(eventId) && isValidId(mediaId) && isVerifiedUser()
           && isValidMedia(incoming())
           && canUploadMedia(eventId)
+          && incoming().url.matches('^/api/media/' + mediaId + '[.][a-zA-Z0-9]+$')
           && get(/databases/$(database)/documents/mediaUploads/$(incoming().url.split('/')[3])).data.eventId == eventId
           && get(/databases/$(database)/documents/mediaUploads/$(incoming().url.split('/')[3])).data.uploadedByUid == request.auth.uid
+          && get(/databases/$(database)/documents/mediaUploads/$(incoming().url.split('/')[3])).data.kind == incoming().kind
+          && get(/databases/$(database)/documents/mediaUploads/$(incoming().url.split('/')[3])).data.mimeType == incoming().mimeType
+          && get(/databases/$(database)/documents/mediaUploads/$(incoming().url.split('/')[3])).data.sizeBytes == incoming().sizeBytes
           && incoming().uploadedByUid == request.auth.uid
           && incoming().createdAt == request.time;
         allow update: if false;

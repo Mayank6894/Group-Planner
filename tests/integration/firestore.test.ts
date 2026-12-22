@@ -8,7 +8,7 @@ before(async () => {
 });
 beforeEach(async () => { await env.clearFirestore(); });
 after(async () => { await env?.cleanup(); });
-const db = (uid: string) => env.authenticatedContext(uid, {email_verified:true,phone_verified:true,verified_mobile:'+919000000000'}).firestore();
+const db = (uid: string) => env.authenticatedContext(uid, {email:uid+'@example.test',email_verified:true,phone_verified:true,verified_mobile:'+919000000000'}).firestore();
 const event = {title:'Test',description:'',category:'family',ownerId:'owner',ownerName:'Owner',participantIds:['owner'],startDate:'2026-12-21',reminderTime:'10:00',scheduleType:'once',repeatDays:[],notifyBeforeMinutes:0,snoozeDefaultMinutes:10,soundEnabled:true,status:'active',snoozedUntil:'',lastCompletedDate:'',createdAt:serverTimestamp(),updatedAt:serverTimestamp()};
 const participant = (uid:string, role:string, code='') => ({uid,displayName:uid,role,inviteCode:code,canEditEvent:role==='organizer',canAssignTasks:role==='organizer',canSplitExpenses:role==='organizer',canUploadMedia:role==='organizer',joinedAt:serverTimestamp(),updatedAt:serverTimestamp()});
 const invitation = {eventId:'event',eventTitle:'Test',inviterId:'owner',inviterName:'Owner',inviteeName:'Friend',inviteePhoneMasked:'***0000',assignedRole:'participant',canEditEvent:false,canAssignTasks:false,canSplitExpenses:false,canUploadMedia:false,status:'pending',acceptedByUid:'',createdAt:serverTimestamp(),updatedAt:serverTimestamp()};
@@ -72,13 +72,39 @@ test('server media registry prevents creating metadata for another event or uplo
   await createEvent();
   await env.withSecurityRulesDisabled(async c => {
     for (const [id,eventId,uploadedByUid] of [['legit.jpg','event','owner'],['other.jpg','other','owner'],['foreign.jpg','event','guest']]) {
-      await setDoc(doc(c.firestore(),'mediaUploads',id),{eventId,uploadedByUid});
+      await setDoc(doc(c.firestore(),'mediaUploads',id),{eventId,uploadedByUid,kind:'photo',mimeType:'image/jpeg',sizeBytes:100});
     }
   });
   const owner=db('owner');
   const media=(file:string)=>({kind:'photo',fileName:file,mimeType:'image/jpeg',url:'/api/media/'+file,caption:'',sizeBytes:100,uploadedByUid:'owner',uploadedByName:'Owner',createdAt:serverTimestamp()});
   await assertSucceeds(setDoc(doc(owner,'events','event','media','legit'),media('legit.jpg')));
+  await assertFails(setDoc(doc(owner,'events','event','media','duplicate'),media('legit.jpg')));
+  await assertFails(setDoc(doc(owner,'events','event','media','legit'),{...media('legit.jpg'),sizeBytes:999}));
   for (const file of ['other.jpg','foreign.jpg','missing.jpg']) {
-    await assertFails(setDoc(doc(owner,'events','event','media','fake'),media(file)));
+    await assertFails(setDoc(doc(owner,'events','event','media',file.split('.')[0]),media(file)));
   }
+});
+
+test('expense form can record payer as settled, guest settles only own share, removed users cannot edit', async () => {
+  await createEvent(true);
+  const owner=db('owner'),guest=db('guest');
+  await env.withSecurityRulesDisabled(async c => {
+    await updateDoc(doc(c.firestore(),'events','event'),{participantIds:['owner','guest']});
+    await setDoc(doc(c.firestore(),'events','event','participants','guest'),{...participant('guest','participant'),canSplitExpenses:true});
+  });
+  const expense={title:'Lunch',amount:120,currency:'INR',paidByUid:'owner',paidByName:'Owner',splitAmongUids:['owner','guest'],settledUids:['owner'],createdByUid:'owner',createdAt:serverTimestamp(),updatedAt:serverTimestamp()};
+  await assertSucceeds(setDoc(doc(owner,'events','event','expenses','lunch'),expense));
+  await assertFails(setDoc(doc(owner,'events','event','expenses','fake'),{...expense,settledUids:['owner','guest']}));
+  await assertFails(updateDoc(doc(guest,'events','event','expenses','lunch'),{paidByUid:'stranger',updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(guest,'events','event','expenses','lunch'),{splitAmongUids:['owner','stranger'],updatedAt:serverTimestamp()}));
+  await assertSucceeds(updateDoc(doc(guest,'events','event','expenses','lunch'),{settledUids:arrayUnion('guest'),updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(guest,'events','event','expenses','lunch'),{settledUids:[],updatedAt:serverTimestamp()}));
+});
+
+test('profile email must match verified identity', async () => {
+  const owner=db('owner');
+  const profile={uid:'owner',fullName:'Owner',email:'owner@example.test',mobileNumber:'+919000000000',gender:'prefer-not-to-say',otpVerified:true,notificationsEnabled:false,createdAt:serverTimestamp(),updatedAt:serverTimestamp()};
+  await assertFails(setDoc(doc(owner,'users','owner'),{...profile,email:'stranger@example.test'}));
+  await assertSucceeds(setDoc(doc(owner,'users','owner'),profile));
+  await assertFails(updateDoc(doc(owner,'users','owner'),{email:'stranger@example.test',updatedAt:serverTimestamp()}));
 });

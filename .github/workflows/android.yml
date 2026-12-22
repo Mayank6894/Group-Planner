@@ -17,7 +17,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      GROUP_PLANNER_ORIGIN: ${{ inputs.origin || 'https://example.invalid' }}
+      GROUP_PLANNER_ORIGIN: ${{ inputs.origin || 'https://groupplanner.ai.studio' }}
       ANDROID_VERSION_CODE: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +37,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
-      - run: gradle -p android :app:assembleDebug :app:lintDebug
+      - name: Compile Android debug APK and unsigned release bundle
+        run: gradle -p android :app:assembleDebug :app:lintDebug :app:bundleRelease :app:lintRelease
       - name: Prepare upload key
         if: inputs.release
         env:
@@ -59,9 +60,8 @@ jobs:
           gradle -p android :app:bundleRelease
           jarsigner -verify android/app/build/outputs/bundle/release/app-release.aab
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
         with:
-          name: group-planner-android-${{ github.run_number }}
+          name: group-planner-android-${{ inputs.release && 'signed-release' || 'unsigned-release-check' }}-${{ github.run_number }}
           path: |
             android/app/build/outputs/apk/debug/*.apk
             android/app/build/outputs/bundle/release/*.aab

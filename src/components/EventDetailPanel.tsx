@@ -12,6 +12,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  arrayUnion,
   updateDoc,
   where,
   writeBatch,
@@ -646,7 +647,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
     checkDueTasks();
     const interval = setInterval(checkDueTasks, 15000);
     return () => clearInterval(interval);
-  }, [tasks, profile.uid]);
+  }, [tasks, profile.uid, profile.notificationsEnabled, profile.quietHoursEnabled, profile.quietStart, profile.quietEnd, profile.quietTimeZone]);
 
   const handleToggleTask = async (task: EventTask) => {
     if (isViewer || task.assigneeUid !== profile.uid) return;
@@ -759,7 +760,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
         paidByName: payer?.displayName || profile.fullName,
         payeeUpiId: expPayeeUpi.trim().slice(0, 100),
         splitAmongUids: splitList,
-        settledUids: [payer?.uid || profile.uid],
+        settledUids: splitList.includes(payer?.uid || profile.uid) ? [payer?.uid || profile.uid] : [],
         createdByUid: profile.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -773,7 +774,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
         'expense'
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `events/${event.id}/expenses/${expId}`);
+      setActionError(err instanceof Error ? err.message : 'Could not add the expense.');
     }
   };
 
@@ -781,14 +782,14 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
     if (isViewer || uid !== profile.uid) return;
     const already = exp.settledUids.includes(uid);
     if (already) return;
-    const nextSettled = already ? exp.settledUids.filter((id) => id !== uid) : [...exp.settledUids, uid];
+    const nextSettled = arrayUnion(uid);
     try {
       await updateDoc(doc(db, 'events', event.id, 'expenses', exp.id), {
         settledUids: nextSettled,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `events/${event.id}/expenses/${exp.id}`);
+      setActionError(err instanceof Error ? err.message : 'Could not mark the expense settled.');
     }
   };
 
@@ -915,7 +916,7 @@ export const EventDetailPanel: React.FC<EventDetailPanelProps> = ({
         return;
       }
 
-      const mediaId = makeId('med');
+      const mediaId = data.url.split('/').pop()!.split('.')[0];
       await setDoc(doc(db, 'events', event.id, 'media', mediaId), {
         kind: data.kind,
         fileName: fileName.slice(0, 160),

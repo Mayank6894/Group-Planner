@@ -5,9 +5,11 @@ import type { Request, Response, NextFunction } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { FieldPath, getFirestore } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { getStorage } from 'firebase-admin/storage';
+import { removeEventMember, removeGroupMember } from './server/memberCleanup';
+import { parseByteRange } from './server/httpRange';
 import { getDueEventOccurrence, isTaskDueInWindow, isQuietTime, nextRecurringTaskDue } from './src/utils/scheduling';
 import fs from 'fs';
 import http from 'http';
@@ -16,6 +18,8 @@ import { createServer as createViteServer } from 'vite';
 import { WebSocketServer, WebSocket } from 'ws';
 
 dotenv.config();
+// The bundled entry is for production; tsx server.ts is the development entry.
+if (!process.env.NODE_ENV && /server\.js$/.test(process.argv[1] || '')) process.env.NODE_ENV = 'production';
 
 const geminiApiKey = process.env.GEMINI_API_KEY || '';
 const ai = geminiApiKey
@@ -76,14 +80,16 @@ interface AuthenticatedRequest extends Request {
   authTime?: number;
 }
 
-async function verifyBearerToken(token: string): Promise<{ uid: string; email: string; authTime: number } | null> {
+async function verifyBearerToken(token: string): Promise<{ uid: string; email: string; authTime: number; expiresAt: number } | null> {
   if (!adminApp || !token) return null;
   try {
     const decoded = await getAuth(adminApp).verifyIdToken(token, true);
+    if (decoded.email_verified !== true) return null;
     return {
       uid: decoded.uid,
       email: typeof decoded.email === 'string' ? decoded.email : '',
       authTime: Number(decoded.auth_time || 0),
+      expiresAt: Number(decoded.exp || 0) * 1000,
     };
   } catch {
     return null;
@@ -199,7 +205,7 @@ async function startServer() {
   app.set('trust proxy', 1);
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
 
   server.on('upgrade', (request, socket, head) => {
     try {
@@ -290,47 +296,44 @@ async function startServer() {
     }
   }
 
-  wss.on('connection', async (ws, req) => {
-    let authedUid: string | null = null;
-    try {
-      const reqUrl = new URL(req.url || '/', 'http://localhost');
-      const token = reqUrl.searchParams.get('token') || '';
-      if (token) {
-        const verified = await verifyBearerToken(token);
-        if (verified) {
-          authedUid = verified.uid;
-          registerSocket(authedUid, ws);
-          ws.send(JSON.stringify({ type: 'connected', uid: authedUid }));
-        }
-      }
-    } catch {
-      // wait for auth message
-    }
-
+  // Authenticate in a WebSocket frame, never in a URL (which can be logged).
+  // Unauthenticated sockets have a short deadline; authenticated sockets expire
+  // with their Firebase token and reconnect using a new token.
+  wss.on('connection', (ws) => {
+    let uid: string | null = null;
+    let authenticating = false;
+    const authTimeout = setTimeout(() => ws.close(1008, 'Authentication required'), 10000);
+    let expiryTimeout: ReturnType<typeof setTimeout> | undefined;
     ws.on('message', async (raw) => {
       try {
-        const msg = JSON.parse(raw.toString()) as { type?: string; token?: string };
-        if (msg.type === 'auth' && typeof msg.token === 'string') {
-          const verified = await verifyBearerToken(msg.token);
-          if (verified) {
-            if (authedUid && authedUid !== verified.uid) {
-              unregisterSocket(authedUid, ws);
-            }
-            authedUid = verified.uid;
-            registerSocket(authedUid, ws);
-            ws.send(JSON.stringify({ type: 'connected', uid: authedUid }));
+        const message = JSON.parse(raw.toString());
+        if (!uid && !authenticating && message.type === 'auth' && typeof message.token === 'string') {
+          authenticating = true;
+          const verified = await verifyBearerToken(message.token);
+          if (!verified || !await verifiedProfile(verified.uid)) {
+            ws.close(1008, 'Authentication failed');
+            return;
           }
-        } else if (msg.type === 'ping') {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          clearTimeout(authTimeout);
+          uid = verified.uid;
+          registerSocket(uid, ws);
+          expiryTimeout = setTimeout(() => ws.close(1008, 'Authentication expired'),
+            Math.max(1, verified.expiresAt - Date.now()));
+          ws.send(JSON.stringify({ type: 'connected' }));
+        } else if (uid && message.type === 'ping') {
           ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
         }
       } catch {
-        // ignore malformed frames
+        ws.close(1008, 'Invalid message');
       }
     });
-
     ws.on('close', () => {
-      unregisterSocket(authedUid, ws);
+      clearTimeout(authTimeout);
+      clearTimeout(expiryTimeout);
+      unregisterSocket(uid, ws);
     });
+    ws.on('error', () => ws.terminate());
   });
 
   // Health endpoint
@@ -402,7 +405,7 @@ async function startServer() {
             (recent(old) && Number(old?.sentCount || 0) >= 5) ||
             (recent(phone) && Number(phone?.sentCount || 0) >= 5)) return false;
         tx.set(ref, { mobileNumber: mobile, codeHash, expiresAt: now + 300000, attempts: 0, lastSentAt: now,
-          windowStartedAt: recent(old) ? old?.windowStartedAt : now, sentCount: recent(old) ? Number(old?.sentCount || 0) + 1 : 1 });
+          windowStartedAt: recent(old) ? old?.windowStartedAt : now, sentCount: recent(old) ? Number(old?.sentCount || 0) + 1 : 1, cleanupAt: new Date(now + 86400000) });
         tx.set(phoneRef, { lastSentAt: now, windowStartedAt: recent(phone) ? phone?.windowStartedAt : now,
           sentCount: recent(phone) ? Number(phone?.sentCount || 0) + 1 : 1, expiresAt: new Date(now + 600000) });
         return true;
@@ -489,17 +492,29 @@ async function startServer() {
       if (targetUids.length !== requestedTargets.length) {
         res.status(403).json({ error: 'One or more recipients are not members of this event.' }); return;
       }
-      const title = typeof req.body?.title === 'string' ? req.body.title.slice(0, 120) : 'Group Planner Reminder';
-      const body = typeof req.body?.body === 'string' ? req.body.body.slice(0, 300) : '';
-      const kind = typeof req.body?.kind === 'string' ? req.body.kind.slice(0, 32) : 'reminder';
-      const payload = JSON.stringify({ type: 'push_notification', eventId, title, body, kind, senderUid: req.authUid, timestamp: Date.now() });
+      if (!await verifiedProfile(req.authUid!)) {
+        res.status(403).json({ error: 'Verify your account first.' }); return;
+      }
+      const sender = (await eventSnap.ref.collection('participants').doc(req.authUid!).get()).data();
+      if (event?.ownerId !== req.authUid && (!sender || sender.role === 'viewer')) {
+        res.status(403).json({ error: 'Viewers cannot relay notifications.' }); return;
+      }
+      // Shared activity is recorded in Firestore. Lock-screen notifications are
+      // generic and respect the recipient's opt-in and quiet hours.
+      const dispatchId = crypto.randomUUID();
+      const payload = JSON.stringify({ type: 'push_notification', eventId, dispatchId,
+        title: 'Group Planner update', body: 'You have new shared activity.' });
       let delivered = 0;
       for (const targetUid of targetUids) {
+        const profile = (await adminDb.collection('users').doc(targetUid).get()).data();
+        if (!profile?.notificationsEnabled || isQuietTime(profile, new Date())) continue;
         const sockets = clientsByUid.get(targetUid);
         if (!sockets) continue;
-        for (const client of sockets) if (client.readyState === WebSocket.OPEN) { client.send(payload); delivered += 1; }
+        for (const client of sockets) {
+          if (client.readyState === WebSocket.OPEN) { client.send(payload); delivered++; }
+        }
       }
-      const pushCount=await sendPushToUsers(targetUids,'Group Planner update','You have new shared activity.',eventId,crypto.randomUUID());
+      const pushCount = await sendPushToUsers(targetUids, 'Group Planner update', 'You have new shared activity.', eventId, dispatchId);
       res.json({ ok: true, delivered:delivered+pushCount });
     } catch (error) {
       console.error('Notification relay failed:', error);
@@ -515,9 +530,11 @@ async function startServer() {
     async (req: AuthenticatedRequest, res) => {
       const eventId = String(req.headers['x-event-id'] || '');
       if (!adminDb || !/^[a-zA-Z0-9_-]{1,128}$/.test(eventId)) { res.status(400).json({ error: 'A valid event ID is required.' }); return; }
-      const eventSnap = await adminDb.collection('events').doc(eventId).get();
+      let eventSnap, participant;
+      try {
+        [eventSnap, participant] = await Promise.all([adminDb.collection('events').doc(eventId).get(), adminDb.collection('events').doc(eventId).collection('participants').doc(req.authUid!).get()]);
+      } catch { res.status(503).json({ error: 'Media permission check unavailable.' }); return; }
       const event = eventSnap.data();
-      const participant = await adminDb.collection('events').doc(eventId).collection('participants').doc(req.authUid!).get();
       if (!eventSnap.exists || !Array.isArray(event?.participantIds) || !event!.participantIds.includes(req.authUid) || (event?.ownerId !== req.authUid && (participant.data()?.role==='viewer'||participant.data()?.canUploadMedia !== true))) {
         res.status(403).json({ error: 'You do not have permission to upload media to this event.' }); return;
       }
@@ -552,7 +569,15 @@ async function startServer() {
         else if(process.env.NODE_ENV==='production'){res.status(503).json({error:'Private media storage is not configured.'});return;}
         else fs.writeFileSync(resolvedPath,buf);
         await adminDb.collection('mediaUploads').doc(safeFileName).set({eventId,uploadedByUid:req.authUid,kind:mediaSpec.kind,mimeType:rawMimeHeader,sizeBytes:buf.length,createdAt:new Date()});
-      }catch(error){console.error('Media storage failed',error);res.status(503).json({error:'Could not save private media.'});return;}
+      }catch(error){
+        // Compensate for a partial object write if the registry write fails.
+        try {
+          if (mediaBucket) await mediaBucket.file('event-media/'+safeFileName).delete({ignoreNotFound:true});
+          else if (fs.existsSync(resolvedPath)) fs.unlinkSync(resolvedPath);
+        } catch { console.error('Media rollback failed; orphan cleanup is required.'); }
+        console.error('Media storage failed',error);
+        res.status(503).json({error:'Could not save private media.'});return;
+      }
       res.json({
         ok: true,
         url: `/api/media/${safeFileName}`,
@@ -576,9 +601,11 @@ async function startServer() {
       return;
     }
 
+    let storedMime: string | undefined;
     try {
       const record=(await adminDb.collection('mediaUploads').doc(filename).get()).data();
       if(!record||typeof record.eventId!=='string'){res.status(404).json({error:'Media record unavailable. Legacy assets require migration.'});return;}
+      storedMime = typeof record.mimeType === 'string' && ALLOWED_MIME_MAP[record.mimeType] ? record.mimeType : undefined;
       const eventSnap=await adminDb.collection('events').doc(record.eventId).get();
       const members=eventSnap.data()?.participantIds;
       if(!eventSnap.exists||!Array.isArray(members)||!members.includes(req.authUid)){res.status(403).json({error:'You do not have access to this media.'});return;}
@@ -587,7 +614,7 @@ async function startServer() {
       res.status(503).json({ error: 'Media access is temporarily unavailable.' }); return;
     }
     const ext = path.extname(filename).slice(1).toLowerCase();
-    const contentType = EXT_MIME_MAP[ext] || 'application/octet-stream';
+    const contentType = storedMime || EXT_MIME_MAP[ext] || 'application/octet-stream';
     const cloudFile=mediaBucket?.file('event-media/'+filename);
     let total:number;
     try{
@@ -608,13 +635,12 @@ async function startServer() {
     res.setHeader('Accept-Ranges', 'bytes');
 
     if (range) {
-      const parts = range.replace(/bytes=/, '').split('-');
-      const start = parseInt(parts[0], 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : total - 1;
-      if (Number.isNaN(start) || Number.isNaN(end) || start >= total || end >= total || start > end) {
+      const parsed = parseByteRange(range, total);
+      if (!parsed) {
         res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
         return;
       }
+      const { start, end } = parsed;
       res.status(206);
       res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
       res.setHeader('Content-Length', String(end - start + 1));
@@ -651,13 +677,10 @@ async function startServer() {
     try {
       const ownedEvents = await adminDb.collection('events').where('ownerId', '==', uid).get();
       for (const eventDoc of ownedEvents.docs) {
-        const media = await eventDoc.ref.collection('media').get();
-        for (const item of media.docs) {
-          const filename = String(item.data().url || '').split('/').pop() || '';
-          if (/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(filename)) {
-            await deleteMediaObject(filename,eventDoc.id);
-          }
-        }
+        const uploads = await adminDb.collection('mediaUploads').where('eventId', '==', eventDoc.id).get();
+        for (const upload of uploads.docs) await deleteMediaObject(upload.id, eventDoc.id);
+        const dispatches = await adminDb.collection('notificationDispatches').where('eventId', '==', eventDoc.id).get();
+        await Promise.all(dispatches.docs.map(item => item.ref.delete()));
         const invites = await adminDb.collection('invites').where('eventId', '==', eventDoc.id).get();
         await Promise.all(invites.docs.map((item) => item.ref.delete()));
         await adminDb.recursiveDelete(eventDoc.ref);
@@ -668,7 +691,7 @@ async function startServer() {
         const event = eventDoc.data();
         if (event.ownerId === uid) continue;
         const members = Array.isArray(event.participantIds) ? event.participantIds.filter((member: string) => member !== uid) : [];
-        await eventDoc.ref.update({ participantIds: members, updatedAt: new Date() });
+        await eventDoc.ref.update({ participantIds: FieldValue.arrayRemove(uid), updatedAt: new Date() });
         await eventDoc.ref.collection('participants').doc(uid).delete();
         await eventDoc.ref.collection('memberStates').doc(uid).delete();
         const tasks = await eventDoc.ref.collection('tasks').where('assigneeUid', '==', uid).get();
@@ -710,7 +733,7 @@ async function startServer() {
       for(const group of groups.docs){
         const data=group.data();
         if(data.ownerId===uid) await adminDb.recursiveDelete(group.ref);
-        else {const names={...data.memberNames};delete names[uid];await group.ref.update({memberIds:data.memberIds.filter((id:string)=>id!==uid),memberNames:names,updatedAt:new Date()});await group.ref.collection('requests').doc(uid).delete();}
+        else {const names={...data.memberNames};delete names[uid];await group.ref.update({memberIds:FieldValue.arrayRemove(uid),memberNames:names,updatedAt:new Date()});await group.ref.collection('requests').doc(uid).delete();}
       }
       const pending=await adminDb.collectionGroup('requests').where('uid','==',uid).get();
       await Promise.all(pending.docs.map(d=>d.ref.delete()));
@@ -735,39 +758,10 @@ async function startServer() {
     if (!adminDb || !/^[a-zA-Z0-9_-]{1,128}$/.test(eventId)) { res.status(400).json({ error: 'Invalid event ID.' }); return; }
     try {
       const eventRef = adminDb.collection('events').doc(eventId);
-      const result = await adminDb.runTransaction(async (tx) => {
-        const eventSnap = await tx.get(eventRef);
-        if (!eventSnap.exists) return 'missing';
-        const event = eventSnap.data()!;
-        if (event.ownerId === req.authUid) return 'owner';
-        const members: string[] = Array.isArray(event.participantIds) ? event.participantIds : [];
-        if (!members.includes(req.authUid!)) return 'not-member';
-        tx.update(eventRef, { participantIds: members.filter((uid) => uid !== req.authUid), updatedAt: new Date() });
-        tx.delete(eventRef.collection('participants').doc(req.authUid!));
-        return 'left';
-      });
+      const result = await removeEventMember(adminDb, eventRef, req.authUid!);
       if (result === 'missing') { res.status(404).json({ error: 'Event not found.' }); return; }
-      if (result === 'owner') { res.status(400).json({ error: 'The organizer cannot leave their own event. Delete the event or transfer ownership first.' }); return; }
+      if (result === 'owner') { res.status(400).json({ error: 'The organizer cannot leave their own event.' }); return; }
       if (result === 'not-member') { res.status(403).json({ error: 'You are not a member of this event.' }); return; }
-
-      const taskSnap = await eventRef.collection('tasks').where('assigneeUid', '==', req.authUid).get();
-      const eventData = (await eventRef.get()).data();
-      await Promise.all(taskSnap.docs.map((task) => task.ref.update({
-        assigneeUid: String(eventData?.ownerId || ''),
-        assigneeName: String(eventData?.ownerName || 'Organizer'),
-        updatedAt: new Date(),
-      })));
-      const expenseSnap = await eventRef.collection('expenses').get();
-      await Promise.all(expenseSnap.docs.map((expenseDoc) => {
-        const expense = expenseDoc.data();
-        const split = Array.isArray(expense.splitAmongUids) ? expense.splitAmongUids.filter((uid: string) => uid !== req.authUid) : [];
-        const settled = Array.isArray(expense.settledUids) ? expense.settledUids.filter((uid: string) => uid !== req.authUid) : [];
-        return expenseDoc.ref.update({
-          splitAmongUids: split.length ? split : [String(eventData?.ownerId || '')],
-          settledUids: settled,
-          updatedAt: new Date(),
-        });
-      }));
       res.json({ ok: true });
     } catch (error) {
       console.error('Leave event failed:', error);
@@ -784,14 +778,8 @@ async function startServer() {
       const eventSnap = await eventRef.get();
       if (!eventSnap.exists) { res.status(404).json({ error: 'Event not found.' }); return; }
       if (eventSnap.data()?.ownerId !== req.authUid) { res.status(403).json({ error: 'Only the organizer can delete this event.' }); return; }
-      const mediaSnap = await eventRef.collection('media').get();
-      for (const media of mediaSnap.docs) {
-        const url = String(media.data().url || '');
-        const filename = url.split('/').pop() || '';
-        if (/^[a-zA-Z0-9_-]+[.][a-zA-Z0-9]+$/.test(filename)) {
-          await deleteMediaObject(filename,eventId);
-        }
-      }
+      const uploads = await adminDb.collection('mediaUploads').where('eventId', '==', eventId).get();
+      for (const upload of uploads.docs) await deleteMediaObject(upload.id, eventId);
       const inviteSnap = await adminDb.collection('invites').where('eventId', '==', eventId).get();
       await Promise.all(inviteSnap.docs.map((invite) => invite.ref.delete()));
       const dispatchSnap = await adminDb.collection('notificationDispatches').where('eventId', '==', eventId).get();
@@ -811,6 +799,8 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid push token.' }); return;
     }
     try {
+      const profile = await verifiedProfile(req.authUid!);
+      if (!profile || !profile.notificationsEnabled) { res.status(403).json({ error: 'Enable notifications in your verified profile first.' }); return; }
       const tokenId = crypto.createHash('sha256').update(token).digest('hex');
       const tokenCollection = adminDb.collection('users').doc(req.authUid!).collection('pushTokens');
       const tokenRef = tokenCollection.doc(tokenId);
@@ -927,23 +917,8 @@ async function startServer() {
     try{
       const groupId=String(req.params.groupId),uid=String(req.body?.uid||'');
       if(!/^[a-zA-Z0-9_-]{1,128}$/.test(groupId)||!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)||!await verifiedProfile(req.authUid!)){res.status(400).json({error:'Invalid membership request.'});return;}
-      const ref=adminDb!.collection('groups').doc(groupId);
-      const result=await adminDb!.runTransaction(async tx=>{
-        const group=(await tx.get(ref)).data();
-        if(!group||uid===group.ownerId||!group.memberIds.includes(uid)||(req.authUid!==group.ownerId&&req.authUid!==uid))return 'forbidden';
-        const events=await tx.get(adminDb!.collection('events').where('groupId','==',groupId).limit(150));
-        if(events.size===150)return 'too-many';
-        const names={...group.memberNames};delete names[uid];
-        tx.update(ref,{memberIds:group.memberIds.filter((id:string)=>id!==uid),memberNames:names,updatedAt:new Date()});
-        tx.delete(ref.collection('requests').doc(uid));
-        for(const event of events.docs){
-          const data=event.data();if(!data.participantIds.includes(uid))continue;
-          tx.update(event.ref,{participantIds:data.participantIds.filter((id:string)=>id!==uid),updatedAt:new Date()});
-          tx.delete(event.ref.collection('participants').doc(uid));tx.delete(event.ref.collection('memberStates').doc(uid));
-        }
-        return 'ok';
-      });
-      if(result!=='ok'){res.status(result==='forbidden'?403:409).json({error:result==='too-many'?'Group has too many reminders for this operation; contact support.':'Unable to remove this member.'});return;}
+      const result = await removeGroupMember(adminDb!, groupId, uid, req.authUid!);
+      if (result !== 'ok') { res.status(403).json({ error: 'Unable to remove this member.' }); return; }
       res.json({ok:true});
     }catch(e){console.error('Group member removal failed',e);res.status(503).json({error:'Could not remove member.'});}
   });
@@ -1260,6 +1235,13 @@ async function startServer() {
   });
 
   // Vite dev middleware or production static assets
+  app.use('/api', (_req, res) => { res.status(404).json({ error: 'API route not found.' }); });
+  app.use((error: any, _req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) { _next(error); return; }
+    const status = error?.type === 'entity.too.large' ? 413 : error?.type === 'entity.parse.failed' ? 400 : 500;
+    res.status(status).json({ error: status === 413 ? 'Request is too large.' : status === 400 ? 'Invalid request data.' : 'Unexpected server error.' });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: {

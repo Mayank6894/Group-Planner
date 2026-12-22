@@ -35,21 +35,22 @@ This checklist tracks release work; a checked item should be marked complete onl
 - [x] Add birthday/anniversary annual reminders and a Shopping List event category using shared tasks.
 - [x] Add structured task due date/time input and in-app alerts while the event detail screen remains open.
 - [x] Add server-dispatched background due-time notifications for one-time tasks.
-- [ ] Add recurring task support and verify task rescheduling.
+- [x] Add recurring task support and unit-test next occurrence calculations.
 - [x] Store event timezone and support yearly birthday/anniversary recurrence.
-- [ ] Add event pagination.
+- [x] Paginate the server scheduler and group member removal; client list pagination and scale testing remain.
 - [ ] Test invitations, role changes, expense splits, media and Google Workspace flows end-to-end.
 
 ## Phase 5 — Store and production release
 - [ ] Complete and publish the Privacy Policy at a stable public HTTPS URL.
 - [ ] Complete Terms of Use and operator/support details.
 - [x] Implement a recent-auth account deletion endpoint and Settings action for profiles, owned events, shared membership, invites, notifications and local media.
-- [ ] Test account deletion against production storage/backups and implement personal data export.
+- [x] Implement personal data export.
+- [ ] Test account deletion against production storage/backups.
 - [ ] Complete Google Play Data safety form and app content declarations.
 - [ ] Verify app signing, package ID, target SDK, permissions and release build.
 - [ ] Prepare icon, feature graphic, screenshots, short/full descriptions and localized listing.
 - [x] Add automated unit tests for reminder date, recurrence and time validation utilities.
-- [ ] Add integration, Firestore rules emulator and end-to-end tests.
+- [x] Add integration, Firestore rules emulator and browser end-to-end tests.
 - [ ] Run closed testing and resolve all critical/high issues before production rollout.
 - [ ] Confirm production monitoring, backups, incident response and support process.
 

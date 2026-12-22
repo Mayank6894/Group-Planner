@@ -236,7 +236,7 @@ export default function App() {
       (snap) => {
         const list = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<GroupEvent, 'id'>) }))
-          .sort((a, b) => a.reminderTime.localeCompare(b.reminderTime));
+          .sort((a, b) => String(a.reminderTime || '').localeCompare(String(b.reminderTime || '')));
         setEvents(list);
         setEventsLoading(false);
       },
@@ -276,7 +276,7 @@ export default function App() {
 
   // WebSocket live push connection
   useEffect(() => {
-    if (!authReady || !firebaseUser || !profile?.otpVerified || !phoneClaimVerified) return;
+    if (!authReady || !firebaseUser || !profile?.otpVerified || !phoneClaimVerified || !profile.notificationsEnabled || pushReady) return;
     let ws: WebSocket | null = null;
     let closed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -285,8 +285,10 @@ export default function App() {
       if (closed) return;
       try {
         const token = await firebaseUser.getIdToken();
+        if (closed) return;
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        ws = new WebSocket(`${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}`);
+        ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+        ws.onopen = () => { if (!closed) ws?.send(JSON.stringify({ type: 'auth', token })); };
         ws.onmessage = (ev) => {
           try {
             const msg = JSON.parse(ev.data as string) as {
@@ -294,10 +296,11 @@ export default function App() {
               title?: string;
               body?: string;
               eventId?: string;
+              dispatchId?: string;
             };
-            if (msg.type === 'push_notification' && msg.title) {
+            if (!closed && msg.type === 'push_notification' && msg.title && !isQuietTime(profile, new Date())) {
               playGentleChime();
-              void showSystemNotification(msg.title, msg.body || '', `push-${msg.eventId || Date.now()}`);
+              void showSystemNotification(msg.title, msg.body || '', `push-${msg.dispatchId || Date.now()}`);
             }
           } catch {
             // ignore
@@ -319,7 +322,7 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws) ws.close();
     };
-  }, [authReady, firebaseUser, profile?.otpVerified, phoneClaimVerified]);
+  }, [authReady, firebaseUser, profile?.otpVerified, phoneClaimVerified, profile?.notificationsEnabled, profile?.quietHoursEnabled, profile?.quietStart, profile?.quietEnd, profile?.quietTimeZone, pushReady]);
 
   // Register FCM push delivery when the user has opted in and browser permission is granted.
   useEffect(() => {

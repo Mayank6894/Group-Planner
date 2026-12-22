@@ -56,7 +56,69 @@ try {
   await sleep(1000);
   const state=await event.ref.collection('memberStates').doc('e2e-guest').get();
   assert(state.exists,'Opening reminder saved guest receipt');
+  // Owner uses the actual expense form; database rules must accept it.
+  await owner.getByText('E2E monthly reminder',{exact:true}).first().click();
+  await owner.getByRole('button',{name:/^Split \(/}).click();
+  await owner.getByPlaceholder('Expense item (e.g. Pharmacy refill, Dinner)').fill('E2E lunch');
+  await owner.getByPlaceholder('Amount',{exact:true}).fill('120');
+  await owner.getByLabel('Paid by').selectOption('e2e-owner');
+  await owner.getByLabel('Guest',{exact:true}).check();
+  await owner.getByRole('button',{name:'Add Expense',exact:true}).click();
+  await owner.getByText('E2E lunch',{exact:true}).waitFor({timeout:20000});
+  let expense;
+  for(let i=0;i<50&&!expense;i++){
+    expense=(await event.ref.collection('expenses').where('title','==','E2E lunch').get()).docs[0]?.data();
+    if(!expense)await sleep(200);
+  }
+  assert(expense,'Expense was committed to Firestore');
+  assert.deepEqual(expense.settledUids,['e2e-owner']);
+  assert(expense.splitAmongUids.includes('e2e-guest'));
+  // Authenticate real API calls using only emulator fixture tokens.
+  const token=async page=>page.evaluate(async()=>{const {auth}=await import('/src/firebase.ts');return auth.currentUser.getIdToken();});
+  const ownerToken=await token(owner),guestToken=await token(guest);
+  await guest.getByRole('button',{name:/^Split \(/}).click();
+  await guest.getByRole('button',{name:/Guest: Mark/}).click();
+  await guest.getByRole('button',{name:'Guest: Settled'}).waitFor();
+  // Upload a small original test PNG through the real file input.
+  await owner.getByRole('button',{name:/^Media \(/}).click();
+  await owner.getByPlaceholder('Optional caption or context note...').fill('E2E attachment');
+  const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0ZkAAAAASUVORK5CYII=','base64');
+  await owner.locator('input[type=file]').setInputFiles({name:'pixel.png',mimeType:'image/png',buffer:pixel});
+  let attachment;
+  for(let i=0;i<50&&!attachment;i++){
+    attachment=(await event.ref.collection('media').get()).docs[0];
+    if(!attachment)await sleep(200);
+  }
+  assert(attachment,'Media metadata committed');
+  const mediaUrl=base+attachment.data().url;
+  assert.equal((await fetch(mediaUrl)).status,401);
+  const response=await fetch(mediaUrl,{headers:{Authorization:'Bearer '+guestToken,Range:'bytes=-5'}});
+  assert.equal(response.status,206);
+  assert.equal((await response.arrayBuffer()).byteLength,5);
+
+  const api=(url,token,body)=>fetch(base+url,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body)});
+  const blocked=await api('/api/groups/'+group.id+'/remove',guestToken,{uid:'e2e-owner'});
+  assert.equal(blocked.status,403,'Member cannot remove organizer');
+  // Add >150 group event memberships to verify the former removal cap is gone.
+  const additional=Array.from({length:151},(_,i)=>db.collection('events').doc('cleanup-event-'+i));
+  const batch=db.batch();
+  for(const ref of additional)batch.set(ref,{...event.data(),groupId:group.id,ownerId:'e2e-owner',ownerName:'Owner',participantIds:['e2e-owner','e2e-guest'],title:'Archived cleanup fixture',status:'archived'});
+  batch.set(additional[0].collection('tasks').doc('pending'),{title:'Open work',assigneeUid:'e2e-guest',completed:false});
+  await batch.commit();
+  const removed=await api('/api/groups/'+group.id+'/remove',ownerToken,{uid:'e2e-guest'});
+  assert.equal(removed.status,200,await removed.text());
+  assert.equal((await db.collection('events').where('groupId','==',group.id).where('participantIds','array-contains','e2e-guest').get()).size,0);
+  assert.equal((await additional[0].collection('tasks').doc('pending').get()).data().assigneeUid,'e2e-owner');
+  assert(!(await event.ref.collection('memberStates').doc('e2e-guest').get()).exists);
+  assert(!(await group.ref.get()).data().memberIds.includes('e2e-guest'));
+  const exportResponse=await fetch(base+'/api/account/export',{headers:{Authorization:'Bearer '+guestToken}});
+  assert.equal(exportResponse.status,200);
+  const deletion=await api('/api/account/delete',guestToken,{});
+  assert.equal(deletion.status,200,await deletion.text());
+  assert(!(await db.collection('users').doc('e2e-guest').get()).exists);
+  assert.equal((await fetch(base+'/api/missing')).status,404);
+
   assert.equal((await fetch(base+'/account-deletion')).status,200);
   assert.equal((await fetch(base+'/api/sponsors')).status,200);
-  console.log('E2E PASS: desktop owner + mobile guest, create group, request and approve, monthly group reminder, member seen receipt, release web endpoints');
+  console.log('E2E PASS: desktop owner + mobile guest, create group, request and approve, monthly group reminder, member seen receipt, expense split and settlement, private media upload/download, role protection, 151-event group removal, open-task reassignment, data export/account deletion, release web endpoints');
 } finally {await browser?.close();server.kill('SIGTERM');}
